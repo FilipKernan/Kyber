@@ -1,0 +1,16 @@
+# Bench sandbox: replay rosbags, run sims, make plots and Foxglove layouts.
+#   docker build -t kyber/bench-sandbox:jazzy bots/sandbox/images/bench
+# ROS 2 Jazzy matches the robot stack; change ROS_DISTRO to build another.
+ARG ROS_DISTRO=jazzy
+FROM ros:${ROS_DISTRO}-ros-base
+ARG ROS_DISTRO
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ros-${ROS_DISTRO}-rosbag2-storage-mcap \
+      ros-${ROS_DISTRO}-foxglove-bridge \
+      python3-numpy python3-scipy python3-pandas python3-matplotlib python3-yaml \
+      git jq less \
+    && rm -rf /var/lib/apt/lists/*
+# Every shell the bot opens has ROS sourced.
+RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /etc/bash.bashrc
+ENV MPLBACKEND=Agg
+WORKDIR /workspace
