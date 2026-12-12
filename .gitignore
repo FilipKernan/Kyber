@@ -1,0 +1,5 @@
+# local configs with hosts, tokens or paths
+rig/monitor/config.toml
+**/.env
+__pycache__/
+*.pyc

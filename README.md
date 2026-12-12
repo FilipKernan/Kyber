@@ -1,0 +1,48 @@
+# Kyber
+
+A local, phone-reachable bot layer (**Hermes Agent**) plus a gated coding harness (**Pi**), running on the rig or, until it arrives, the desktop. No cloud agents.
+
+Spec: [`docs/spec/kyber-bot-layer.md`](docs/spec/kyber-bot-layer.md) · Rig background: [`docs/spec/kyber-rig-plan.md`](docs/spec/kyber-rig-plan.md) · Decisions waiting on you: [`docs/open-choices.md`](docs/open-choices.md)
+
+```mermaid
+flowchart TB
+  phone([Phone / desktop]) -- "Matrix over Tailscale (step 2)" --> GW[Hermes gateway]
+  GW --> R{"Router (Laya, step 7)"}
+  R --> B1[Scout] & B2[Dispatcher] & B3[Brief] & B4["Bench / Reporter / …"]
+  B1 & B2 & B3 & B4 -- "Hermes profile + Docker volume (steps 4–5)" --> MCP["MCP gateway (step 3)<br/>credentials once, tools per bot"]
+  MCP --> T1[Playwright] & T2[SurfSense] & T3[Task board] & T4[Mail]
+  T3 --> PI["Pi in git worktree (step 6)"]
+  PI --> G1{zone gate} --> G2{scaffold review} --> G3{quiz gate} --> MERGE([merge])
+  LLM[("Local OpenAI-compatible endpoint<br/>(step 1)")] -.-> GW & PI
+  MON["Rig monitor (plain Python)"] -. alerts .-> GW
+```
+
+## Build order
+
+| Step | What | Folder | Status |
+|---|---|---|---|
+| 1 | Hermes on the desktop → small local model | [`hermes/`](hermes/) | **Ready for you to run** |
+| 2 | Matrix + Tailscale gateway | [`gateway/`](gateway/) | Not started; chat app decided: Matrix |
+| 3 | MCP gateway + Playwright + SurfSense | [`mcp/`](mcp/) | Waiting on [choice 3](docs/open-choices.md#3-mcp-gateway-metamcp-vs-docker-mcp-gateway) |
+| 4 | Docker backend per bot | [`bots/`](bots/) | Not started |
+| 5 | Bots + cron | [`bots/`](bots/) | Not started |
+| 6 | Task board + Pi worktree runner + Pi MCP extension | [`pi/`](pi/) | ICM templates done; runner not started |
+| 7 | Fine-tune Laya router | [`router/`](router/) | After routing logs exist |
+| — | Rig monitor (not a bot) | [`rig/monitor/`](rig/monitor/) | Skeleton + tests; alerts to stdout until step 2 |
+
+## Layout
+
+```
+docs/        spec, open choices, model log
+hermes/      step 1: serve a model, preflight it, create the kyber-lab Hermes agent
+pi/          ICM stage-folder template, zones example, Pi models.json example
+rig/monitor/ GPU/HBM/ECC/PCIe/disk/pin/model checks, alert de-dup, tests
+gateway/ mcp/ bots/ router/   later steps (READMEs only)
+```
+
+## Boundaries (from the spec)
+- Bots never edit Own-zone code; all code goes through Pi and the zone gate.
+- Bots draft; anything outbound (send, push, post, buy) waits for your yes.
+- A cron session can't create cron jobs.
+- Credentials live only in the MCP gateway; each bot sees only its own tools.
+- SurfSense is the only paper store.

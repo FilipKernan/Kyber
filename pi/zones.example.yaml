@@ -1,0 +1,16 @@
+# zones.yaml: which paths are yours to write (own) and which agents may write (delegate).
+# Copy to the root of each code repo as zones.yaml. Read by the zone gate (stage 01 -> 02)
+# and later by zone-gate.ts / the pre-commit check. First match wins; default is delegate.
+version: 1
+default: delegate
+solution_options: off        # off | deep : approach references mode (#11)
+zones:
+  own:
+    - "src/planning/**"
+    - "src/control/**"
+    # - "src/perception/traversability/**"
+  delegate:
+    - "tools/**"
+    - "test/**"
+    - "docs/**"
+# Inside any file, a `HUMAN-OWNED` ... `END HUMAN-OWNED` region is untouchable by agents.
