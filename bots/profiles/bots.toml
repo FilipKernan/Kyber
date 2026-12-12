@@ -1,0 +1,38 @@
+# Kyber's bots: Hermes agent name, routing description, and scheduled jobs.
+# bots/setup.py reads this with each bot's SOUL.md and overlay.yaml.
+#
+# Cron jobs are created PAUSED. Start one with: hermes -p <bot> cron resume <name>
+# Times are America/Denver. Delivery "matrix" posts to the bot's home room (#kyber).
+
+[bots.lab]
+agent = "kyber-lab"
+description = "Step 1 test agent: general chat, browsing and paper lookups while the real bots come up."
+
+[bots.scout]
+description = "Finds new papers on Filip's topics each night and files them in the paper store, with links, not summaries."
+[[bots.scout.cron]]
+name = "scout-nightly"
+schedule = "0 2 * * *"
+prompt = "Run your nightly paper search on the topics in your memory. File each new paper with add_paper and tag it. Reply with one line per paper: title, link, tags. If nothing new, reply [SILENT]."
+
+[bots.dispatcher]
+description = "Phone front door: takes requests, queues overnight jobs on the rig, reports results. Sends code work to Pi."
+[[bots.dispatcher.cron]]
+name = "dispatcher-morning"
+schedule = "0 7 * * *"
+prompt = "Report what finished overnight in the rig job queue and the task board: done, failed, waiting on Filip. One line each. If nothing happened, reply [SILENT]."
+
+[bots.brief]
+description = "Gathers work context from read-only connectors and writes a coding brief for Pi or Claude Code."
+
+[bots.archivist]
+description = "After a task closes, decides what to keep, summarize or archive using the decision model. Never deletes permanently without approval."
+
+[bots.librarian]
+description = "Approach mode: after Filip dictates his own solution, finds textbook and paper references for it. References only."
+
+[bots.bench]
+description = "Builds diagnostic instruments after Filip states his prediction: rosbag replays, sim runs, plots, Foxglove layouts. Never interprets results."
+
+[bots.reporter]
+description = "Makes the visual report for each commit: trajectory overlays, metric cards, before/after plots. Read-only on code."

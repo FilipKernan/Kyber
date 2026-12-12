@@ -1,0 +1,4 @@
+# bench: bot-specific Hermes settings, applied after common.yaml, the sandbox block and the MCP block.
+approvals:
+  deny:                    # added to common.yaml's list
+    - "*ros2 bag reindex*" # rewrites the bag in place

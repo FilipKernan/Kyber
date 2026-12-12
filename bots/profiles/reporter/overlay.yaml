@@ -1,0 +1,6 @@
+# reporter: bot-specific Hermes settings, applied after common.yaml, the sandbox block and the MCP block.
+approvals:
+  deny:                    # added to common.yaml's list
+    - "git commit*"
+    - "git reset*"
+    - "git checkout -- *"
