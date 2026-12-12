@@ -22,7 +22,7 @@ flowchart TB
 | Step | What | Folder | Status |
 |---|---|---|---|
 | 1 | Hermes on the desktop → small local model | [`hermes/`](hermes/) | **Ready for you to run** |
-| 2 | Matrix + Tailscale gateway | [`gateway/`](gateway/) | Waiting on [choice 1](docs/open-choices.md#1-chat-matrix-vs-signal) |
+| 2 | Matrix + Tailscale gateway | [`gateway/`](gateway/) | Not started; chat app decided: Matrix |
 | 3 | MCP gateway + Playwright + SurfSense | [`mcp/`](mcp/) | Waiting on [choice 3](docs/open-choices.md#3-mcp-gateway-metamcp-vs-docker-mcp-gateway) |
 | 4 | Docker backend per bot | [`bots/`](bots/) | Not started |
 | 5 | Bots + cron | [`bots/`](bots/) | Not started |

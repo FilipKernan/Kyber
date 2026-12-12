@@ -1,16 +1,18 @@
 # Open choices
 
-The spec leaves these open. Nothing in this repo decides them; each step that depends on one says so. Facts below are from each project's own docs, read 2026-12-12.
+The spec leaves these open. Each step that depends on one says so; decided ones are marked below. Facts below are from each project's own docs, read 2026-12-12.
 
 | # | Question | Blocks step | Leaning in spec |
 |---|---|---|---|
-| 1 | Matrix or Signal for chat? | 2 | none |
+| 1 | Matrix or Signal for chat? | 2 | **Decided: Matrix** (2026-12-12) |
 | 2 | Gitea, markdown queue, or Hermes Kanban for the task board? | 5–6 | markdown queue (ICM) |
 | 3 | MetaMCP or Docker MCP Gateway? | 3 | none |
 | 4 | Which local model serves Hermes? | 1 (small model), rig | needs reliable tool calls |
 | 5 | Does stage-scoped ICM context hold up on the local model? | 6 | validate first |
 
-## 1. Chat: Matrix vs Signal
+## 1. Chat: Matrix vs Signal (decided: Matrix)
+
+**Decision, 2026-12-12:** Matrix. Step 2 runs a self-hosted homeserver on the tailnet with a Hermes bot account; the Signal column stays for the record.
 
 | | Matrix | Signal |
 |---|---|---|
@@ -19,8 +21,6 @@ The spec leaves these open. Nothing in this repo decides them; each step that de
 | Identity | Bot account on your homeserver | A phone number, linked as a secondary device |
 | Encryption | Optional E2EE, per deployment | E2EE always |
 | Fits the spec's "nothing leaves the rig" | Yes, fully self-hosted | Messages transit Signal's servers (encrypted) |
-
-**Question:** is running a homeserver worth full self-hosting, or is a spare number + `signal-cli` simpler?
 
 ## 2. Task board: Gitea vs markdown queue (vs Hermes Kanban)
 
