@@ -1,0 +1,14 @@
+# Kyber's changes to MetaMCP's own docker-compose.yml (copied next to it by setup.sh):
+# - the UI/API only on 127.0.0.1 (bots run on the same host)
+# - join the kyber-mcp network so MetaMCP reaches http://papers:8940 and http://playwright:8931
+services:
+  app:
+    ports: !override
+      - "127.0.0.1:12008:12008"
+    networks:
+      - default
+      - kyber-mcp
+
+networks:
+  kyber-mcp:
+    external: true

@@ -1,0 +1,105 @@
+# Kyber MCP tool matrix: which bot sees which tool, and which calls ask first.
+#
+# render.py turns this into (a) the gateway setup for the chosen backend and
+# (b) one Hermes `mcp_servers:` snippet per bot. Edit here, re-render, done.
+#
+# Two tiers per bot:
+#   tools = [...]  plain tools, run without asking   -> endpoint kyber-<bot>     (Hermes trust: full)
+#   ask   = [...]  writes / outbound, approval first  -> endpoint kyber-<bot>-ask (Hermes trust: untrusted)
+# Hermes denies "ask" tools in cron runs (approvals.cron_mode: deny), so a nightly
+# job can only use the plain tier.
+#
+# Entries are "server:tool". "server:*" means every tool of that server.
+
+[gateway]
+# Open choice 3. Both render from the same matrix.
+backend = "metamcp"                 # "metamcp" | "docker"
+metamcp_url = "http://127.0.0.1:12008/metamcp"
+docker_host = "127.0.0.1"
+docker_base_port = 8811             # docker backend: one port per endpoint, counting up
+# Bots hold only these gateway keys (in their own .env), never upstream credentials.
+key_env = "KYBER_MCP_KEY"
+ask_key_env = "KYBER_MCP_ASK_KEY"
+
+# ---------------------------------------------------------------- servers
+# status = "ready": runs from mcp/compose.yaml today.
+# status = "later": declared so the matrix is complete; skipped until its step lands.
+
+[servers.playwright]
+status = "ready"
+title = "Headless browser (Playwright MCP)"
+url = "http://playwright:8931/mcp"          # from MetaMCP, on the kyber-mcp network
+host_url = "http://127.0.0.1:8931/mcp"     # from the Docker MCP Gateway, on the host
+
+[servers.papers]
+status = "ready"
+title = "Kyber paper store"
+url = "http://papers:8940/mcp"
+host_url = "http://127.0.0.1:8940/mcp"
+
+[servers.tasks]
+status = "later"                    # step 6: task board
+title = "Task board"
+
+[servers.rigjobs]
+status = "later"                    # step 6: rig job queue
+title = "Rig job queue"
+
+[servers.work]
+status = "later"                    # work connectors, read-only (GitHub, docs, ...)
+title = "Work connectors (read-only)"
+
+[servers.laya]
+status = "later"                    # step 7: decision model
+title = "Laya decision model"
+
+# ---------------------------------------------------------------- bots
+# Bench and Reporter work through their sandbox (step 4), not MCP.
+
+[bots.lab]
+profile = "kyber-lab"            # Hermes agent name; other bots use their own name
+tools = [
+  "playwright:browser_navigate", "playwright:browser_navigate_back", "playwright:browser_snapshot",
+  "playwright:browser_take_screenshot", "playwright:browser_wait_for", "playwright:browser_tabs",
+  "playwright:browser_close", "playwright:browser_find",
+  "papers:search_papers", "papers:get_paper", "papers:recent_papers",
+]
+ask = [
+  "playwright:browser_click", "playwright:browser_type", "playwright:browser_press_key",
+  "playwright:browser_select_option", "playwright:browser_fill_form",
+]
+
+[bots.scout]
+# Finds papers nightly and files them. Filing into the paper store is its job, so it's plain tier.
+tools = [
+  "playwright:browser_navigate", "playwright:browser_navigate_back", "playwright:browser_snapshot",
+  "playwright:browser_wait_for", "playwright:browser_tabs", "playwright:browser_close",
+  "playwright:browser_find",
+  "papers:search_papers", "papers:get_paper", "papers:recent_papers",
+  "papers:add_paper", "papers:tag_paper",
+]
+ask = ["playwright:browser_click", "playwright:browser_type", "playwright:browser_press_key"]
+
+[bots.dispatcher]
+tools = ["tasks:*", "rigjobs:*"]
+ask = []
+
+[bots.brief]
+tools = ["work:*"]                  # the work server itself is read-only
+ask = []
+
+[bots.archivist]
+tools = ["tasks:*", "laya:*"]
+ask = []                            # deletes are blocked at the server, not asked
+
+[bots.librarian]
+tools = ["papers:search_papers", "papers:get_paper", "papers:recent_papers"]
+ask = []
+
+[bots.bench]
+tools = []
+ask = []
+
+[bots.reporter]
+tools = []
+ask = []

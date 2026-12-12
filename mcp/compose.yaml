@@ -1,0 +1,53 @@
+# Upstream MCP servers for the Kyber gateway. Bots never talk to these directly:
+# they reach the gateway (MetaMCP or Docker MCP Gateway), which reaches these.
+#
+#   docker compose -f mcp/compose.yaml up -d --build
+#
+# Ports are published on 127.0.0.1 only, for the Docker MCP Gateway backend
+# (which runs on the host). MetaMCP joins the kyber-mcp network and uses the
+# service names instead.
+
+name: kyber-mcp
+
+services:
+  playwright:
+    image: mcr.microsoft.com/playwright/mcp:latest
+    container_name: kyber-playwright
+    init: true
+    restart: unless-stopped
+    entrypoint: node
+    command:
+      - /app/cli.js
+      - --headless
+      - --browser=chromium
+      - --no-sandbox
+      - --isolated            # profile in memory: no saved logins, several clients at once
+      - --host=0.0.0.0
+      - --port=8931
+      - --allowed-hosts=playwright,playwright:8931,localhost:8931,127.0.0.1:8931
+    ports:
+      - "127.0.0.1:8931:8931"
+    networks: [kyber-mcp]
+    shm_size: "1gb"
+
+  papers:
+    build: ./servers/papers
+    image: kyber/papers-mcp:local
+    container_name: kyber-papers
+    restart: unless-stopped
+    environment:
+      KYBER_PAPERS_STORE: local
+      KYBER_PAPERS_DIR: /data
+      KYBER_PAPERS_ALLOWED_HOSTS: "papers:*,localhost:*,127.0.0.1:*"
+    volumes:
+      - papers-data:/data
+    ports:
+      - "127.0.0.1:8940:8940"
+    networks: [kyber-mcp]
+
+networks:
+  kyber-mcp:
+    name: kyber-mcp
+
+volumes:
+  papers-data:
