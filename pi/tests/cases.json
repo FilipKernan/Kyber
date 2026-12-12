@@ -1,0 +1,23 @@
+{
+  "zones_yaml": "version: 1\ndefault: delegate\nsolution_options: off   # comment\nzones:\n  own:\n    - \"src/planning/**\"\n    - 'src/control/*.cpp'\n    - \"**/core_*.hpp\"\n  delegate:\n    - \"src/planning/tools/**\"\n    - \"tools/**\"\n",
+  "zone_cases": [
+    ["src/planning/a.cpp", "own"],
+    ["./src/planning/deep/b.cpp", "own"],
+    ["src/planning", "own"],
+    ["src/planning/tools/x.py", "own"],
+    ["src/control/mpc.cpp", "own"],
+    ["src/control/sub/mpc.cpp", "delegate"],
+    ["include/core_math.hpp", "own"],
+    ["core_math.hpp", "own"],
+    ["tools/gen.py", "delegate"],
+    ["README.md", "delegate"],
+    ["src/planningx/a.cpp", "delegate"]
+  ],
+  "region_before": "int f() {\n  // HUMAN-OWNED: cost function\n  return 1;\n  // END HUMAN-OWNED\n}\n# HUMAN-OWNED\nx = 2\n# END HUMAN-OWNED\n",
+  "region_cases": [
+    {"after": "int f() {\n  // HUMAN-OWNED: cost function\n  return 1;\n  // END HUMAN-OWNED\n}\n// added\n# HUMAN-OWNED\nx = 2\n# END HUMAN-OWNED\n", "broken": []},
+    {"after": "int f() {\n  // HUMAN-OWNED: cost function\n  return 2;\n  // END HUMAN-OWNED\n}\n# HUMAN-OWNED\nx = 2\n# END HUMAN-OWNED\n", "broken": ["cost function"]},
+    {"after": "int f() {\n  return 1;\n}\n# HUMAN-OWNED\nx = 2\n# END HUMAN-OWNED\n", "broken": ["cost function"]},
+    {"after": "int f() {\n  // HUMAN-OWNED: cost function\n  return 1;\n  // END HUMAN-OWNED\n}\n", "broken": ["unlabeled"]}
+  ]
+}
