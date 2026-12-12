@@ -9,7 +9,7 @@ flowchart LR
   ep["/v1/models"] --> C
   nvcc[nvcc --version] --> C
   C -- "new / cleared only" --> S[stdout]
-  C -. "after step 2" .-> H["hermes send --to matrix"]
+  C -. "step 2" .-> H["kyber_matrix.py send → kyber-ops room"]
 ```
 
 | Check | Default | Why |
@@ -34,4 +34,6 @@ python3 rig/monitor/kyber_monitor.py --once                  # exit 0 ok / 1 war
 python3 -m unittest discover -s rig/monitor/tests            # tests (stdlib only)
 ```
 
-Not done yet: Matrix delivery (step 2), model preload actions, and automatic HBM rollback. The rollback stays a manual step until the overclock tool is audited.
+Matrix delivery: set `alerts.command` in `config.toml` to the commented line (needs [step 2](../../gateway/README.md)).
+
+Not done yet: model preload actions, and automatic HBM rollback. The rollback stays a manual step until the overclock tool is audited.

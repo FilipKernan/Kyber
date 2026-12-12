@@ -1,0 +1,159 @@
+"""Offline tests: a fake Synapse on localhost stands in for the real one."""
+import hashlib
+import hmac
+import importlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+SECRET = "s3cret"
+
+
+class FakeSynapse(BaseHTTPRequestHandler):
+    users, rooms, sent = {}, [], []
+
+    def _json(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        if self.path == "/_synapse/admin/v1/register":
+            return self._json(200, {"nonce": "n1"})
+        self._json(404, {})
+
+    def do_POST(self):
+        b = self._body()
+        if self.path == "/_synapse/admin/v1/register":
+            want = hmac.new(SECRET.encode(), digestmod=hashlib.sha1)
+            want.update(b"\x00".join([b["nonce"].encode(), b["username"].encode(),
+                                      b["password"].encode(),
+                                      b"admin" if b["admin"] else b"notadmin"]))
+            if b["mac"] != want.hexdigest():
+                return self._json(403, {"error": "bad mac"})
+            uid = f"@{b['username']}:kyber.test"
+            self.users[uid] = b
+            return self._json(200, {"user_id": uid, "access_token": "tok_" + b["username"],
+                                    "device_id": "D1"})
+        if self.path == "/_matrix/client/v3/createRoom":
+            self.rooms.append(b)
+            return self._json(200, {"room_id": f"!r{len(self.rooms)}:kyber.test"})
+        self._json(404, {})
+
+    def do_PUT(self):
+        self.sent.append((self.path, self.headers.get("Authorization"), self._body()))
+        self._json(200, {"event_id": "$e"})
+
+
+class KyberMatrixTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), FakeSynapse)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.tmp = tempfile.TemporaryDirectory()
+        t = Path(cls.tmp.name)
+        (t / "homeserver.yaml").write_text(
+            'server_name: "kyber.test"\nregistration_shared_secret: "s3cret"\n')
+        (t / "hermes/profiles/scout").mkdir(parents=True)
+        (t / "hermes/profiles/scout/.env").write_text("OPENAI_API_KEY=x\nMATRIX_E2EE_MODE=required\n")
+        cls.env = {
+            "KYBER_SYNAPSE_LOCAL": f"http://127.0.0.1:{cls.srv.server_port}",
+            "KYBER_MATRIX_SECRETS": str(t / "secrets"),
+            "HERMES_HOME": str(t / "hermes"),
+            "KYBER_HOMESERVER_YAML": str(t / "homeserver.yaml"),
+        }
+        with mock.patch.dict(os.environ, cls.env):
+            sys.path.insert(0, str(HERE))
+            cls.km = importlib.reload(importlib.import_module("kyber_matrix"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.tmp.cleanup()
+
+    def run_cli(self, *argv, stdin=""):
+        return subprocess.run([sys.executable, str(HERE / "kyber_matrix.py"), *argv],
+                              input=stdin, text=True, capture_output=True,
+                              env={**os.environ, **self.env}, timeout=30)
+
+    def test_mac_matches_synapse_doc_example(self):
+        # printf '%s\0%s\0%s\0%s' thisisanonce pepper_roni pizza admin | openssl sha1 -hmac shared_secret
+        mac = self.km.registration_mac("shared_secret", "thisisanonce", "pepper_roni", "pizza", True)
+        want = hmac.new(b"shared_secret", b"thisisanonce\0pepper_roni\0pizza\0admin", hashlib.sha1)
+        self.assertEqual(mac, want.hexdigest())
+
+    def test_merge_env_keeps_other_lines(self):
+        out = self.km.merge_env("A=1\n# MATRIX_USER_ID=old\nMATRIX_USER_ID=old\n",
+                                {"MATRIX_USER_ID": "@x:y", "MATRIX_HOMESERVER": "https://h"})
+        self.assertIn("A=1", out)
+        self.assertIn("# MATRIX_USER_ID=old", out)
+        self.assertIn("MATRIX_USER_ID=@x:y", out)
+        self.assertIn("MATRIX_HOMESERVER=https://h", out)
+        self.assertEqual(out.count("MATRIX_USER_ID=@x:y"), 1)
+
+    def test_yaml_value(self):
+        self.assertEqual(self.km.yaml_value('server_name: "a.b"  # c\n', "server_name"), "a.b")
+        self.assertEqual(self.km.yaml_value("server_name: a.b\n", "server_name"), "a.b")
+
+    def test_end_to_end(self):
+        # filip is human: password comes from getpass, which reads the tty; patch via stdin is
+        # not possible for getpass, so pre-create filip's saved account instead.
+        secrets_dir = Path(self.env["KYBER_MATRIX_SECRETS"])
+        secrets_dir.mkdir(parents=True, exist_ok=True)
+        (secrets_dir / "filip.json").write_text(json.dumps(
+            {"user_id": "@filip:kyber.test", "access_token": "tok_f", "device_id": "D0"}))
+        r = self.run_cli("accounts")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("scout: registered @scout:kyber.test", r.stdout)
+        self.assertIn("filip: already registered", r.stdout)
+        self.assertEqual(oct((secrets_dir / "scout.json").stat().st_mode & 0o777), "0o600")
+
+        r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        kyber_room = FakeSynapse.rooms[0]
+        self.assertIn("@scout:kyber.test", kyber_room["invite"])
+        self.assertEqual(FakeSynapse.rooms[1]["invite"], ["@filip:kyber.test"])  # ops: you only
+
+        r = self.run_cli("hermes-env")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("lab: skipped", r.stdout)   # no kyber-lab agent in this fake home
+        env = (Path(self.env["HERMES_HOME"]) / "profiles/scout/.env").read_text()
+        self.assertIn("OPENAI_API_KEY=x", env)
+        self.assertIn("MATRIX_ACCESS_TOKEN=tok_scout", env)
+        self.assertIn("MATRIX_ALLOWED_USERS=@filip:kyber.test", env)
+        self.assertIn("MATRIX_E2EE_MODE=off", env)
+        self.assertIn("MATRIX_HOME_ROOM=!r1:kyber.test", env)
+
+        r = self.run_cli("send", stdin="🔴 GPU1 HBM 91 °C\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path, auth, body = FakeSynapse.sent[-1]
+        self.assertIn("/rooms/%21r2%3Akyber.test/send/m.room.message/", path)
+        self.assertEqual(auth, "Bearer tok_monitor")
+        self.assertEqual(body, {"msgtype": "m.notice", "body": "🔴 GPU1 HBM 91 °C"})
+
+        n = len(FakeSynapse.sent)
+        self.assertEqual(self.run_cli("send", stdin="  \n").returncode, 0)
+        self.assertEqual(len(FakeSynapse.sent), n)  # empty input sends nothing
+
+
+if __name__ == "__main__":
+    unittest.main()
