@@ -1,0 +1,43 @@
+# Matrix accounts kyber_matrix.py creates. One account per bot, because a
+# multiplexed Hermes gateway refuses two agents holding the same bot token.
+# "profile" is the Hermes agent the account's token is written into.
+
+[[account]]
+name = "filip"        # you: the only allowed user for every bot
+human = true
+admin = true
+
+[[account]]
+name = "monitor"      # rig monitor alerts (m.notice, bots ignore notices)
+
+[[account]]
+name = "lab"          # step 1 test agent, so step 2 works before the real bots exist
+profile = "kyber-lab"
+
+[[account]]
+name = "scout"
+profile = "scout"
+
+[[account]]
+name = "dispatcher"
+profile = "dispatcher"
+
+[[account]]
+name = "brief"
+profile = "brief"
+
+[[account]]
+name = "archivist"
+profile = "archivist"
+
+[[account]]
+name = "librarian"
+profile = "librarian"
+
+[[account]]
+name = "bench"
+profile = "bench"
+
+[[account]]
+name = "reporter"
+profile = "reporter"

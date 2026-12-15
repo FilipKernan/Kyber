@@ -1,4 +1,68 @@
-# Step 2 — Chat gateway (not started)
+# Step 2 — Matrix + Tailscale gateway
 
-Hermes gateway → Matrix ([decided 2026-12-12](../docs/open-choices.md#1-chat-matrix-vs-signal-decided-matrix)) over Tailscale, so the phone reaches the rig without opening ports.
-Hermes supports Matrix via its `mautrix` adapter, with optional E2EE and reaction-based approvals ([docs](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/matrix)).
+Your phone and desktop reach the bots through a private Matrix homeserver that only your tailnet can see. Chat app [decided 2026-12-12](../docs/open-choices.md#1-chat-matrix-vs-signal-decided-matrix): Matrix.
+
+```mermaid
+flowchart LR
+  phone(["Element on phone / desktop"]) -- "HTTPS, tailnet only" --> TS["tailscale serve :443"]
+  TS --> SY["Synapse<br/>127.0.0.1:8008"]
+  SY <--> HG["Hermes gateway<br/>(one process, all agents)"]
+  HG --- A1["@lab"] & A2["@scout"] & A3["@dispatcher"] & A4["… one account per bot"]
+  MON["rig monitor"] -- "m.notice" --> OPS[("#kyber-ops")]
+  SY --- OPS & KY[("#kyber")]
+```
+
+## Defaults I picked
+
+| Choice | Default | Why / how to change |
+|---|---|---|
+| Homeserver | **Synapse** (`matrixdotorg/synapse`), SQLite | Reference server, the one Hermes' docs use. SQLite is fine for ~10 accounts; move to Postgres if it ever feels slow. |
+| Reachability | `tailscale serve --bg --https=443 localhost:8008` | HTTPS cert from Tailscale, tailnet only. Not Funnel, so nothing is on the public internet. |
+| Federation | Off (`federation_domain_whitelist: []`) | Synapse's documented way to disable federation. |
+| Server name | The host's MagicDNS name, e.g. `kyber-rig.tailXXXX.ts.net` | Override with `KYBER_MATRIX_FQDN`. **Can't be changed later** without a new server, so run step 2 on the machine that will host it long-term, or accept a rebuild when the rig arrives. |
+| Accounts | One per bot + `@monitor` + `@lab` + you | A multiplexed Hermes gateway refuses two agents with the same bot token. |
+| Who can talk to bots | Only `@filip` (`MATRIX_ALLOWED_USERS`) | Plus `MATRIX_ALLOWED_ROOMS` = `#kyber`; DMs are always allowed for allowed users. |
+| Rooms | `#kyber` (bots' home room, cron output lands here), `#kyber-ops` (rig alerts) | Bots need an @mention in `#kyber`; DM a bot to talk without mentions. |
+| E2EE | Off | Traffic is already WireGuard + TLS and never leaves your tailnet. Turning it on needs `libolm` (`hermes pm install --extra matrix-e2ee`) and `MATRIX_E2EE_MODE=required`. |
+| Approvals | Hermes default: reactions in Matrix, bound to the requester | Dangerous commands and untrusted-MCP writes ask you with a reaction prompt. |
+| Tokens | `~/.config/kyber/matrix/*.json`, mode 600 | Never in the repo. Bot passwords are random and not kept; the token is the credential. |
+
+## Run it
+
+```bash
+# 1. Homeserver + tailnet HTTPS (needs docker compose and tailscale with HTTPS certs on)
+gateway/setup-homeserver.sh
+
+# 2. Accounts (asks for your own password once) and rooms
+python3 gateway/kyber_matrix.py accounts
+python3 gateway/kyber_matrix.py rooms
+python3 gateway/kyber_matrix.py status
+
+# 3. Wire tokens into each Hermes agent that exists (kyber-lab from step 1 now; bots after step 5)
+python3 gateway/kyber_matrix.py hermes-env
+
+# 4. Start the one Hermes gateway (it serves every agent under ~/.hermes/profiles)
+hermes gateway run            # foreground first; then: hermes gateway install && hermes gateway start
+```
+
+Then in Element (phone or desktop): homeserver `https://<your MagicDNS name>`, sign in as `filip`, accept the two room invites, and DM `@lab`.
+
+## Done when
+
+- [ ] `curl https://<MagicDNS name>/_matrix/client/versions` works from your phone's tailnet, not from outside it
+- [ ] DM to `@lab` gets an answer from the step 1 local model
+- [ ] A message from any account other than `@filip` gets no answer
+- [ ] `echo test | python3 gateway/kyber_matrix.py send` shows a notice in `#kyber-ops`, and no bot replies to it
+- [ ] Rig monitor: `alerts.command` set in `rig/monitor/config.toml` and one forced alert arrives
+
+## Files
+
+| File | What |
+|---|---|
+| `compose.yaml` | Synapse, bound to 127.0.0.1 |
+| `setup-homeserver.sh` | generate config, disable federation, start, `tailscale serve` |
+| `accounts.toml` | account list and which Hermes agent each token goes to |
+| `kyber_matrix.py` | `accounts`, `rooms`, `hermes-env`, `send`, `status` (stdlib only) |
+| `tests/` | offline tests against a fake Synapse: `python3 -m unittest discover -s gateway/tests` |
+
+Hermes Matrix reference: [docs](https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/user-guide/messaging/matrix.md) · many agents on one gateway: [docs](https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/user-guide/multi-profile-gateways.md).

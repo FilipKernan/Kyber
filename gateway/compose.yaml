@@ -1,0 +1,11 @@
+# Synapse homeserver for Kyber. Listens on 127.0.0.1 only; Tailscale serve
+# puts HTTPS in front of it on the tailnet (see setup-homeserver.sh).
+services:
+  synapse:
+    image: matrixdotorg/synapse:latest   # pin a version tag once step 2 works
+    container_name: kyber-synapse
+    restart: unless-stopped
+    volumes:
+      - ./data:/data                     # homeserver.yaml, signing key, SQLite DB, media
+    ports:
+      - "127.0.0.1:8008:8008"
