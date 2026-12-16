@@ -25,7 +25,7 @@ Phone / desktop ──(Matrix over Tailscale, VoiceStudio for voice)──► He
                         Code tasks ─► Pi in a git-worktree container ─► zone gate ─► Zed scaffold review ─► quiz gate ─► merge
 ```
 
-Models: Hermes and Pi both point at the rig's local OpenAI-compatible endpoint. The router predicts heavy-model need so the big model can be preloaded.
+Models: Hermes and Pi both point at the rig's local OpenAI-compatible endpoint. The router predicts heavy-model need so the big model can be preloaded. Which model fills which slot: [`docs/model-roster.md`](../model-roster.md).
 
 ## Grok Bot feature → Kyber equivalent
 
