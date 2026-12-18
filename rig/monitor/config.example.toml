@@ -29,6 +29,8 @@ base_url = "http://127.0.0.1:8080/v1"
 expected_models = []               # ids from /v1/models that should stay preloaded
 
 [alerts]
-# Message goes to the command's stdin. Leave empty for stdout only (step 1).
-# After step 2 (Matrix), e.g.: command = ["hermes", "send", "--to", "matrix", "--quiet"]
+# Message goes to the command's stdin. Leave empty for stdout only.
+# Step 2: post to the kyber-ops Matrix room as an m.notice (bots ignore notices).
+# Paths are relative to the repo root, where the cron line cd's to.
+# command = ["python3", "gateway/kyber_matrix.py", "send", "--room", "ops"]
 command = []

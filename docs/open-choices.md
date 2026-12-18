@@ -54,6 +54,40 @@ Hermes needs ≥ 64K context and structured tool calls; Hermes' docs list Llama 
 
 **Question:** which small model for the step 1 desktop test (whatever fits your current GPU at Q4+), and which rig model for Hermes day-to-day? Log results in [`model-log.md`](model-log.md).
 
+### Candidates as of 2026-12-15
+
+Read from the model pages on 2026-12-15; nothing here has been run yet. Each still has to pass `hermes/check_endpoint.py` before Hermes uses it.
+
+| | Qwen4-35B-A3B | DeepSeek-V4.1-Flash-1214 |
+|---|---|---|
+| Slot ([roster](model-roster.md)) | Rig agent slot: the always-on model for Hermes and Pi | Rig heavy slot candidate, beside Qwen3.8-Flash-Next |
+| Released | 2026-12-04, Apache-2.0 | 2026-12-14 (an update of V4.1-Flash-1017) |
+| Size | MoE, ~35B main + ~20.5B n-gram table, ~3.8B active per token | MoE, 552B backbone + 196B Engram table |
+| Context | 1M native | 1M native |
+| Tool calls | Yes, through the chat template (`--jinja`) | Yes, and the 1214 update adds parallel tool calls |
+| GGUF | `ggml-org/Qwen4-35B-A3B-GGUF` (Q4_K_M 32.9 GB, Q8_0 49 GB) or `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL 36.2 GB) | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF`: UD-IQ3_XXS is 394.7 GB on disk, 233.5 GB without the table; UD-Q4_K_XL is 297.9 GB without it |
+| llama.cpp | Mainline names the architecture `qwen4exp` | A build with DeepSeek-V4.1 support; `--ple` needs b12233 or newer |
+| Sampling | Thinking: temp 1.0, top_p 0.95, top_k 20, min_p 0 | temp 1.0, top_p 1.0, `--top-k 0 --min-p 0.0` |
+| Fit | Rig: ~21 GB of weights at Q4 fits one V100, table on NVMe. Too big for the current desktop (8 GB GPU, 16 GB RAM) | Rig: UD-IQ3_XXS fits with experts in RAM and the table on NVMe. UD-Q4_K_XL needs ~128 GB more RAM |
+
+Not confirmed yet:
+- That llama-server's tool-call parsing handles either model's format. Run `check_endpoint.py` first.
+- That the new DeepSeek-V4.1 and Qwen 4 kernels run on V100s (compute 7.0). The rig plan's Basalt notes show some new paths skip V100.
+- Whether Qwen 4 has a 27B. Only the 35B-A3B is out; Qwen4-Max is API only.
+
+### 8-bit n-gram (Engram) tables
+
+Both models carry a big n-gram lookup table beside the normal weights (`per_layer_token_embd.weight`). llama.cpp memory-maps it and reads only the rows each token needs, so its precision costs disk and page cache more than VRAM. That makes a high-precision table cheap next to a high-precision backbone.
+
+- **Rule:** keep the table at Q8_0 (8-bit, about one byte per weight), even when the backbone is Q4. I read your "8 byte" as this 8-bit quant.
+- **DeepSeek:** Unsloth's UD-Q3_K_XL, UD-Q4_K_XL and Q8_0 already ship a Q8_0 table. Smaller quants drop it to Q6_K, Q5_K or IQ4_NL. Relative error against BF16 is 0.0055 for Q8_0 vs 0.0762 for IQ4_NL, and the Q8_0 table is 208.9 GB. Any quant can take the Q8_0 table from the repo's `engram/` folder with `--ple <table file>` (b12233+), adding `-nr` on CPU-only machines.
+- **Avoid MXFP8 tables:** mainline llama.cpp b12818+ refuses them, and b12233 to b12817 load them but give wrong output with no error. Use Q8_0, or BF16 (393.2 GB) for lossless.
+- **Qwen 4:** ggml-org says its ~20B table is IQ4_NL in both Q4_K_M and Q8_0 (another line on the same page says Q8_0, so check the GGUF metadata). Nobody publishes a separate Q8_0 table yet, so an 8-bit table there means requantizing it ourselves (~21 GB). In mainline, `--ple` is an alias of `--shard` and loads any extra GGUF file, so it isn't tied to one model.
+
+Suggested default (see the [model roster](model-roster.md)): Qwen4-35B-A3B Q4_K_M as the always-on agent model; DeepSeek-V4.1-Flash-1214 UD-IQ3_XXS with the Q8_0 table as a heavy-slot candidate. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
+
+Sources: [Qwen 4 blog](https://huggingface.co/blog/qwen4), [ggml-org Qwen4 GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), [Unsloth Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [Unsloth DeepSeek-V4.1-Flash guide](https://unsloth.ai/docs/models/deepseek-v4.1-flash), [Unsloth Engram table README](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md).
+
 ## 5. ICM on the local model
 
 The ICM paper's evidence is self-reported and tested only on Claude. Run one real Pi task through the stage folders on the step 1 model before making it the default.

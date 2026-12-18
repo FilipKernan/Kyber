@@ -3,3 +3,5 @@ rig/monitor/config.toml
 **/.env
 __pycache__/
 *.pyc
+# Synapse data (keys, DB, media) stays on the host
+gateway/data/
