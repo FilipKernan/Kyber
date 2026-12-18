@@ -49,7 +49,7 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 
 ## Optional: forge proxy for small models
 
-[forge](https://github.com/antoinezambelli/forge) sits between Hermes and llama-server and repairs or retries bad tool calls (see [open choice 4](../docs/open-choices.md#4-which-local-model-serves-hermes)). Run the step 1 checks once without it and once with it, and log both in `model-log.md`, so you see what it adds for your model.
+[forge](https://github.com/antoinezambelli/forge) sits between Hermes and llama-server and repairs or retries bad tool calls. Run the step 1 checks once without it and once with it, and log both in `model-log.md`, so you see what it adds for your model.
 
 ```bash
 # Python 3.12+, its own venv
