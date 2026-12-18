@@ -1,11 +1,11 @@
 # Docker MCP Gateway backend
 
-`python3 mcp/render.py --backend docker` writes everything into `mcp/out/docker/`:
+`kyber-mcp --config mcp/tools.toml --out mcp/out --backend docker` writes everything into `mcp/out/docker/`:
 
 - `servers/<name>.yaml`: each upstream server as a `type: remote` entry pointing at its `127.0.0.1` port
 - `setup.sh`: one profile per endpoint (`kyber-<bot>`, `kyber-<bot>-ask`), every tool off, then the allowed ones on
 - `run.sh`: one `docker mcp gateway run --profile … --transport streaming` per endpoint, each on its own
-  port with its own `MCP_GATEWAY_AUTH_TOKEN` from `render.py keys`
+  port with its own `MCP_GATEWAY_AUTH_TOKEN` from `kyber-mcp keys`
 
 Facts this relies on (from the gateway's docs, read 2026-12-12):
 

@@ -1,6 +1,6 @@
 # Kyber MCP tool matrix: which bot sees which tool, and which calls ask first.
 #
-# render.py turns this into (a) the gateway setup for the chosen backend and
+# kyber-mcp turns this into (a) the gateway setup for the chosen backend and
 # (b) one Hermes `mcp_servers:` snippet per bot. Edit here, re-render, done.
 #
 # Two tiers per bot:

@@ -23,46 +23,61 @@ flowchart LR
 | Choice | Default | Why |
 |---|---|---|
 | Gateway | `backend = "metamcp"` | Open choice 3 is still yours; flip to `docker` and re-render. Both are generated from the same matrix. |
-| Tool matrix | One file, `tools.toml`, rendered by `render.py` | One place to see and change who gets what |
+| Tool matrix | One file, `tools.toml`, rendered by `kyber-mcp` | One place to see and change who gets what |
 | Two tiers per bot | `tools` run freely; `ask` tools go through a second endpoint Hermes marks `trust: untrusted`, so every call waits for your approval | "Outbound needs approval" enforced by Hermes, not by the bot's good behaviour |
 | Cron | Hermes denies `ask` tools in cron (`approvals.cron_mode: deny`) | Scout's nightly run can browse and file papers, but can't click or type |
 | Two filter layers | Gateway endpoint filter + Hermes `tools.include` | A gateway misconfiguration alone doesn't widen a bot |
 | Browser | Playwright MCP container, headless Chromium, `--isolated` | No saved logins; several bots can browse at once |
 | Browser tools | Read-only set plain (navigate, snapshot, tabs, find); click/type/forms in `ask` | Clicking can submit forms |
-| Paper store | Kyber's own `papers` MCP server with a pluggable store; `local` (JSON files in a Docker volume) for now | SurfSense changed (see below); bots and gateway won't change when the store does |
+| Paper store | Kyber's own `papers` MCP server with two stores: `local` (JSON files in a Docker volume, the default) and `surfsense` (notes in SurfSense) | Bots and gateway don't change when the store does |
 | Upstream servers | `mcp/compose.yaml`, ports on `127.0.0.1` only | Nothing on the tailnet but Matrix |
-| Python MCP SDK | `mcp>=2.3,<3` | 2.x renamed FastMCP to `MCPServer` |
+| Language | Rust (`mcp/` is one crate: `kyber-mcp` renders, `kyber-papers` serves) | Your call on PR #3: speed, and the compiler and strict parsing catch matrix mistakes before Hermes does |
+| MCP SDK | `rmcp` 3.16, the official Rust SDK | stdio and streamable HTTP, with the Host check on by default |
 
-### SurfSense: needs your call
+### SurfSense: headless in Docker, papers server talks to its API
 
-SurfSense is no longer the multi-user service the spec assumed. Since 27 Nov 2026 it's a
-single-user app (desktop, or one Docker image) with one password and a session cookie,
-no API keys, and no official knowledge-base MCP server. Its hosted service is off.
-So the `papers` server stores papers itself for now (`KYBER_PAPERS_STORE=local`), and
-`SurfSenseStore` is a stub. Either we write that adapter against SurfSense's new API,
-or the paper store moves somewhere else (Zotero, or keep this local store).
+SurfSense is Apache-2.0, so we can fork it if we ever need to. For now we don't: its own
+Docker image runs the whole app headless, and the `surfsense` store uses its documents API.
+
+- Each paper is a SurfSense note: readable text on top, Kyber's record in a fenced
+  `kyber-paper` block at the bottom. Your own notes in SurfSense are left alone.
+- Sign-in is off inside the container (`SURFSENSE_AUTH=none`). That's only safe because
+  it's on its own Docker network with the papers server alone, not on `kyber-mcp` where
+  the Playwright browser is, and its port is published on the rig's `127.0.0.1` only.
+- The UI from your laptop: `ssh -L 4929:127.0.0.1:4929 <rig>`, then open http://localhost:4929
+  (or the same port over Tailscale if you'd rather).
+- In the UI, pick an embedding model once before the first paper goes in; SurfSense
+  won't create notes without one.
+- Pin `SURFSENSE_VERSION` once it works, since its API isn't a frozen contract. We fork
+  only if it breaks something we rely on.
 
 ## Run it
 
 ```bash
-# 1. upstream servers
+# 0. the two binaries (Rust 1.85+)
+cargo install --path mcp --locked           # kyber-mcp and kyber-papers
+
+# 1. upstream servers (add --profile surfsense and KYBER_PAPERS_STORE=surfsense for SurfSense)
 docker compose -f mcp/compose.yaml up -d --build
 
 # 2a. MetaMCP backend (default)
 mcp/backends/metamcp/setup.sh               # clones MetaMCP, fresh secrets, 127.0.0.1 only
-python3 mcp/render.py                       # writes mcp/out/
+kyber-mcp --config mcp/tools.toml --out mcp/out                    # writes mcp/out/
 #    then follow mcp/out/metamcp/SETUP.md in the UI and make one API key
-python3 mcp/render.py hermes-env --metamcp-key-file ~/.config/kyber/mcp/metamcp.key
+kyber-mcp --config mcp/tools.toml hermes-env --metamcp-key-file ~/.config/kyber/mcp/metamcp.key
 
 # 2b. or Docker MCP Gateway backend
-python3 mcp/render.py --backend docker
-python3 mcp/render.py keys                  # one token per endpoint, ~/.config/kyber/mcp/tokens.json
+kyber-mcp --config mcp/tools.toml --out mcp/out --backend docker
+kyber-mcp --config mcp/tools.toml keys      # one token per endpoint, ~/.config/kyber/mcp/tokens.json
 mcp/out/docker/setup.sh && mcp/out/docker/run.sh
-python3 mcp/render.py hermes-env --backend docker
+kyber-mcp --config mcp/tools.toml --backend docker hermes-env
 
 # 3. paste mcp/out/hermes/<bot>.yaml into that bot's config.yaml,
 #    then run /mcp in a chat with that bot to see its tools
 ```
+
+From inside the repo, `cargo run --manifest-path mcp/Cargo.toml --bin kyber-mcp -- …` works too,
+and then `--config` and `--out` default to `mcp/tools.toml` and `mcp/out`.
 
 Upstream secrets (later: work connectors) go in MetaMCP's server settings, or in
 `mcp/secrets.env` for the Docker backend. Both are outside every bot's `.env`.
@@ -76,18 +91,22 @@ Upstream secrets (later: work connectors) go in MetaMCP's server settings, or in
 
 ## Verify on first run (I couldn't test these here)
 
-- MetaMCP's tool-name prefix (`server__tool`). If Hermes shows no tools, check the names in MetaMCP and fix `tool_name()` in `render.py`.
+- MetaMCP's tool-name prefix (`server__tool`). If Hermes shows no tools, check the names in MetaMCP and fix `tool_name()` in `src/render.rs`.
 - The Docker gateway's `remote` server entry `transport_type` (`streamable-http`) and its HTTP path (`/mcp`).
-- Tested here: `render.py` and the papers server (stdio and streamable HTTP, Host check) with `python3 -m unittest discover -s mcp/tests`.
+- SurfSense's API against the real image: the store is tested against a fake server built from SurfSense's own route code (Dec 18), not the container. Check `SURFSENSE_ALLOWED_HOSTS` and the workspace name on first run.
+- The papers image build (`docker compose build papers`): no Docker daemon here, so only `docker compose config` was checked.
+- Tested here: `cargo test --manifest-path mcp/Cargo.toml` (renderer, bad-matrix cases, the CLI, both stores, the server's tool list), plus the papers server by hand over streamable HTTP (add, search, wrong Host refused).
 
 ## Files
 
 | File | What |
 |---|---|
 | `tools.toml` | Who gets which tool, plain or ask |
-| `render.py` | Renders the matrix: Hermes snippets, MetaMCP checklist, Docker profiles, keys, `.env` |
-| `compose.yaml` | Playwright MCP and the papers server |
-| `servers/papers/` | Papers MCP server (`papers_mcp.py`) and stores (`store.py`) |
+| `src/matrix.rs`, `src/render.rs`, `src/bin/kyber-mcp.rs` | `kyber-mcp`: checks the matrix, renders Hermes snippets, MetaMCP checklist, Docker profiles, keys, `.env` |
+| `src/papers/`, `src/bin/kyber-papers.rs` | `kyber-papers`: the papers MCP server and its `local` and `surfsense` stores |
+| `tests/` | Rust tests (`cargo test`) |
+| `Dockerfile` | Builds the papers server image |
+| `compose.yaml` | Playwright MCP, the papers server, SurfSense (optional profile) |
 | `backends/metamcp/` | MetaMCP install script and Kyber's compose override |
 | `backends/docker/` | Notes for the Docker MCP Gateway backend |
 

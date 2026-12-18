@@ -12,8 +12,9 @@ docker network inspect kyber-mcp >/dev/null 2>&1 || {
 cd "$DIR"
 if [ ! -f .env ]; then
   cp example.env .env
-  pw="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
-  auth="$(python3 -c 'import secrets;print(secrets.token_urlsafe(48))')"
+  rand() { head -c "$1" /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
+  pw="$(rand 24)"
+  auth="$(rand 48)"
   sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$pw|; s|^BETTER_AUTH_SECRET=.*|BETTER_AUTH_SECRET=$auth|" .env
   chmod 600 .env
 fi
