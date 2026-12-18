@@ -1,0 +1,36 @@
+[package]
+name = "kyber-task"
+version = "0.1.0"
+edition = "2024"
+description = "Kyber's Pi task runner, its pre-commit backstop and the read-only task queue MCP server"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "kyber-task"
+path = "src/main.rs"
+
+[[bin]]
+name = "kyber-tasks-mcp"
+path = "src/bin/kyber-tasks-mcp.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# task queue MCP server
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rmcp = { version = "3.16", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+schemars = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"

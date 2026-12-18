@@ -36,6 +36,8 @@ Hermes Kanban wasn't in the spec. It could cover bot hand-offs (Hermes' side), w
 
 **Question:** one board for everything, or Hermes Kanban for bots + markdown folders for Pi?
 
+**Built so far (step 6):** the markdown queue, because it needs nothing new: `kyber-task list` and the read-only `kyber-tasks-mcp` read the task folders. Hermes Kanban or Gitea can sit beside it later without changing the Pi side.
+
 ## 3. MCP gateway: MetaMCP vs Docker MCP Gateway
 
 | | MetaMCP | Docker MCP Gateway |

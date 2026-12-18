@@ -1,0 +1,10 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "kyber": {
+      "url": "http://127.0.0.1:12008/metamcp/kyber-pi/mcp",
+      "headers": { "Authorization": "Bearer ${KYBER_MCP_KEY}" },
+      "description": "Kyber tools through the MCP gateway: papers search and the task queue"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Kyber pre-commit backstop for agent commits (KYBER_AGENT=1, set by `kyber-task pi`).
+#
+# Pi's zone gate checks edit/write tools, but a shell command can write any file, so
+# `kyber-task pre-commit` re-checks what is actually staged:
+#   - Own-zone files change only in 02_scaffold with an approved spec (KYBER_SPEC_APPROVED=1)
+#   - no HUMAN-OWNED region is changed or removed (compared with HEAD)
+#   - zones.yaml isn't changed
+# Your own commits (no KYBER_AGENT) pass straight through. The runner installs this folder as the
+# worktree's core.hooksPath, so the repo's own hooks don't run inside task worktrees.
+# If kyber-task can't be found, the agent's commit fails rather than skipping the check.
+[ "$KYBER_AGENT" = 1 ] || exit 0
+exec "${KYBER_TASK_BIN:-kyber-task}" pre-commit
