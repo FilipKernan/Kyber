@@ -13,7 +13,8 @@ flowchart LR
 ## Use
 
 ```bash
-R=router/kyber_route.py
+cargo install --path router --locked    # once: puts kyber-route in ~/.cargo/bin
+R=kyber-route
 $R harvest                          # run any time; only adds messages it hasn't seen
 $R label '$eventid' --heavy yes     # mark the ones that needed the heavy model
 $R stats                            # per-bot counts and whether there's enough
@@ -51,5 +52,5 @@ $R export                           # ~/kyber/routing/export/{train,eval}.jsonl
 ## Tests
 
 ```bash
-python3 -m unittest discover -s router/tests    # fake Synapse and fake model endpoint
+cargo test --manifest-path router/Cargo.toml    # fake Synapse and fake model endpoint
 ```
