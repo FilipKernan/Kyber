@@ -60,7 +60,7 @@ Read from the model pages on 2026-12-15; nothing here has been run yet. Each sti
 
 | | Qwen4-35B-A3B | DeepSeek-V4.1-Flash-1214 |
 |---|---|---|
-| Slot ([roster](model-roster.md)) | Rig agent slot: the always-on model for Hermes and Pi | Rig heavy slot candidate, beside Qwen3.8-Flash-Next |
+| Slot ([roster](model-roster.md)) | Daily driver: the always-on model for Hermes and Pi | Overnight heavy, replacing GLM-5.3 |
 | Released | 2026-12-04, Apache-2.0 | 2026-12-14 (an update of V4.1-Flash-1017) |
 | Size | MoE, ~35B main + ~20.5B n-gram table, ~3.8B active per token | MoE, 552B backbone + 196B Engram table |
 | Context | 1M native | 1M native |
@@ -68,7 +68,7 @@ Read from the model pages on 2026-12-15; nothing here has been run yet. Each sti
 | GGUF | `ggml-org/Qwen4-35B-A3B-GGUF` (Q4_K_M 32.9 GB, Q8_0 49 GB) or `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL 36.2 GB) | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF`: UD-IQ3_XXS is 394.7 GB on disk, 233.5 GB without the table; UD-Q4_K_XL is 297.9 GB without it |
 | llama.cpp | Mainline names the architecture `qwen4exp` | A build with DeepSeek-V4.1 support; `--ple` needs b12233 or newer |
 | Sampling | Thinking: temp 1.0, top_p 0.95, top_k 20, min_p 0 | temp 1.0, top_p 1.0, `--top-k 0 --min-p 0.0` |
-| Fit | Rig: ~21 GB of weights at Q4 fits one V100, table on NVMe. Too big for the current desktop (8 GB GPU, 16 GB RAM) | Rig: UD-IQ3_XXS fits with experts in RAM and the table on NVMe. UD-Q4_K_XL needs ~128 GB more RAM |
+| Fit | Rig: ~21 GB of weights at Q4 fits one V100, table on NVMe. Too big for the current desktop (8 GB GPU, 16 GB RAM) | Rig: UD-Q4_K_XL with the Q8_0 table; the table and the overflow page from NVMe (your pick, Dec 18). UD-IQ3_XXS would fit in RAM but breaks the Q4 floor |
 
 Not confirmed yet:
 - That llama-server's tool-call parsing handles either model's format. Run `check_endpoint.py` first.
@@ -84,7 +84,7 @@ Both models carry a big n-gram lookup table beside the normal weights (`per_laye
 - **Avoid MXFP8 tables:** mainline llama.cpp b12818+ refuses them, and b12233 to b12817 load them but give wrong output with no error. Use Q8_0, or BF16 (393.2 GB) for lossless.
 - **Qwen 4:** ggml-org says its ~20B table is IQ4_NL in both Q4_K_M and Q8_0 (another line on the same page says Q8_0, so check the GGUF metadata). Nobody publishes a separate Q8_0 table yet, so an 8-bit table there means requantizing it ourselves (~21 GB). In mainline, `--ple` is an alias of `--shard` and loads any extra GGUF file, so it isn't tied to one model.
 
-Suggested default (see the [model roster](model-roster.md)): Qwen4-35B-A3B Q4_K_M as the always-on agent model; DeepSeek-V4.1-Flash-1214 UD-IQ3_XXS with the Q8_0 table as a heavy-slot candidate. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
+Picks (see the [model roster](model-roster.md)): Qwen4-35B-A3B Q4_K_M as the daily driver; DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL with the Q8_0 table for overnight jobs, paging from NVMe. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
 
 Sources: [Qwen 4 blog](https://huggingface.co/blog/qwen4), [ggml-org Qwen4 GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), [Unsloth Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [Unsloth DeepSeek-V4.1-Flash guide](https://unsloth.ai/docs/models/deepseek-v4.1-flash), [Unsloth Engram table README](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md).
 
