@@ -3,13 +3,15 @@
 #
 # Cron jobs are created PAUSED. Start one with: hermes -p <bot> cron resume <name>
 # Times are America/Denver. Delivery "matrix" posts to the bot's home room (#kyber).
+# instances = N gives a bot N Hermes agents (bench, bench-2, ...): same persona and config, their own
+# memory and Matrix account. Cron jobs go to the first one only.
 
 [bots.lab]
 agent = "kyber-lab"
 description = "Step 1 test agent: general chat, browsing and paper lookups while the real bots come up."
 
 [bots.scout]
-description = "Finds new papers on Filip's topics each night and files them in the paper store, with links, not summaries."
+description = "Finds new papers on Filip's topics each night and files them in the paper store, with links, citations, code and visuals, not summaries."
 [[bots.scout.cron]]
 name = "scout-nightly"
 schedule = "0 2 * * *"
@@ -29,10 +31,19 @@ description = "Gathers work context from read-only connectors and writes a codin
 description = "After a task closes, decides what to keep, summarize or archive using the decision model. Never deletes permanently without approval."
 
 [bots.librarian]
-description = "Approach mode: after Filip dictates his own solution, finds textbook and paper references for it. References only."
+description = "Approach mode: after Filip dictates his own solution, finds textbook and paper references for it, visual examples and contradictions first. References only."
+
+[bots.critic]
+description = "Rival: tries to prove an approach, method or change doesn't work, with tests, toy examples and a visual for every failure. Never fixes."
+instances = 2
 
 [bots.bench]
-description = "Builds diagnostic instruments after Filip states his prediction: rosbag replays, sim runs, plots, Foxglove layouts. Never interprets results."
+description = "Builds diagnostic instruments after Filip states his prediction: rosbag replays, sim runs, plots, Foxglove layouts. May add low-overhead recording to code. Never interprets results."
+instances = 2
 
 [bots.reporter]
-description = "Makes the visual report for each commit: trajectory overlays, metric cards, before/after plots. Read-only on code."
+description = "Makes visual reports on anything Filip asks about, as figure scripts or self-contained HTML/SVG pages. Commits only to its own branches."
+[[bots.reporter.cron]]
+name = "reporter-nightly"
+schedule = "0 3 * * *"
+prompt = "Start a new branch reporter/nightly-<today's date> in your clone. Build the reports Filip queued in your memory, one folder each, then commit the report code on that branch. Reply with one line per report: topic and folder. If nothing is queued, reply [SILENT]."

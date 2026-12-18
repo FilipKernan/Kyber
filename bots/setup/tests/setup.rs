@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kyber_bots::{CronJob, Env, deep_merge, load_bots, read_yaml};
+use kyber_bots::{CronJob, Env, all_agents, deep_merge, load_bots, matrix_profiles, read_yaml, soul_text};
 use serde_norway::{Mapping, Value};
 
 fn bots_dir() -> PathBuf {
@@ -64,7 +64,16 @@ fn cron_cmd_is_paused_and_delivers_to_matrix() {
 #[test]
 fn repo_bots_complete() {
     let file = load_bots(&bots_dir().join("profiles/bots.toml")).unwrap();
-    assert_eq!(file.bots.len(), 8);
+    assert_eq!(file.bots.len(), 9);
+    let agents = all_agents(&file).unwrap();
+    assert_eq!(agents.len(), 11);
+    assert!(agents.contains(&"bench-2".to_string()) && agents.contains(&"critic-2".to_string()));
+    let accounts = matrix_profiles(bots_dir().parent().unwrap())
+        .unwrap()
+        .expect("gateway/accounts.toml");
+    for agent in &agents {
+        assert!(accounts.contains(agent), "no Matrix account for {agent}");
+    }
     for name in file.bots.keys() {
         assert!(
             bots_dir().join("profiles").join(name).join("SOUL.md").exists(),
@@ -84,11 +93,41 @@ fn rejects_bad_bots_file() {
         "[bots.a]\ndescription = \"x\"\nagnet = \"y\"\n",
         "[bots.a]\ndescription = \"\"\n",
         "[bots.a]\ndescription = \"x\"\n[[bots.a.cron]]\nname = \"n\"\nschedule = \"0 2 * * *\"\n",
+        "[bots.a]\ndescription = \"x\"\ninstances = 0\n",
+        "[bots.a]\ndescription = \"x\"\ninstances = 9\n",
     ] {
         let p = dir.path().join("bots.toml");
         std::fs::write(&p, bad).unwrap();
         assert!(load_bots(&p).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn agent_names_and_clashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("bots.toml");
+    std::fs::write(&p, "[bots.a]\ndescription = \"x\"\nagent = \"k\"\ninstances = 3\n").unwrap();
+    let file = load_bots(&p).unwrap();
+    assert_eq!(file.bots["a"].agents("a"), ["k", "k-2", "k-3"]);
+    // a bot whose own name is another bot's second instance
+    std::fs::write(
+        &p,
+        "[bots.b]\ndescription = \"x\"\ninstances = 2\n[bots.b-2]\ndescription = \"y\"\n",
+    )
+    .unwrap();
+    assert!(all_agents(&load_bots(&p).unwrap()).is_err());
+}
+
+#[test]
+fn soul_has_persona_rules_and_name() {
+    let file = load_bots(&bots_dir().join("profiles/bots.toml")).unwrap();
+    let soul = soul_text(&env(), "critic", &file.bots["critic"], "critic-2").unwrap();
+    assert!(soul.starts_with("# Critic"));
+    assert!(soul.contains("Build once, at the end"));
+    assert!(soul.contains("nightly-<YYYY-MM-DD>"));
+    assert!(soul.contains("Your Hermes agent name is `critic-2`. You are one of 2 agents"));
+    let one = soul_text(&env(), "scout", &file.bots["scout"], "scout").unwrap();
+    assert!(one.trim_end().ends_with("Your Hermes agent name is `scout`."));
 }
 
 #[test]
@@ -129,6 +168,13 @@ fi
     assert!(plan.contains("would add paused cron job: scout-nightly"), "{plan}");
     assert!(!home.join("profiles/scout").exists());
 
+    // every instance gets an agent; only the first gets cron jobs
+    let bench = run(&["plan", "bench"]);
+    assert!(
+        bench.contains("Hermes agent 'bench'") && bench.contains("Hermes agent 'bench-2'"),
+        "{bench}"
+    );
+
     run(&["apply", "scout", "reporter"]);
     let calls: Vec<Vec<String>> = std::fs::read_to_string(&log)
         .unwrap()
@@ -146,6 +192,7 @@ fi
         desc
     ]));
     assert!(calls.iter().any(|c| c[..4] == ["-p", "scout", "cron", "create"]));
+    assert!(calls.iter().any(|c| c[..4] == ["-p", "reporter", "cron", "create"]));
 
     let cfg_text = std::fs::read_to_string(home.join("profiles/reporter/config.yaml")).unwrap();
     assert!(cfg_text.starts_with("# Managed in part by Kyber"));
@@ -153,7 +200,8 @@ fi
     assert_eq!(cfg["model"], Value::from("local/x"));
     assert_eq!(cfg["cron"]["allow_agent_scheduling"], Value::Bool(false));
     let deny = cfg["approvals"]["deny"].as_sequence().unwrap();
-    assert!(deny.contains(&"mine*".into()) && deny.contains(&"git commit*".into()));
+    assert!(deny.contains(&"mine*".into()) && deny.contains(&"git reset*".into()));
+    assert!(deny.contains(&"git push*".into()) && !deny.contains(&"git commit*".into()));
     assert!(
         std::fs::read_to_string(home.join("profiles/reporter/SOUL.md"))
             .unwrap()

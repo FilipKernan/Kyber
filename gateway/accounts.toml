@@ -35,8 +35,20 @@ name = "librarian"
 profile = "librarian"
 
 [[account]]
+name = "critic"
+profile = "critic"
+
+[[account]]
+name = "critic-2"
+profile = "critic-2"
+
+[[account]]
 name = "bench"
 profile = "bench"
+
+[[account]]
+name = "bench-2"
+profile = "bench-2"
 
 [[account]]
 name = "reporter"

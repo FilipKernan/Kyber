@@ -2,7 +2,7 @@
 //!
 //!   kyber-bots                    show what would change for every bot (no writes)
 //!   kyber-bots apply              create agents, write SOUL.md, merge config.yaml, add cron jobs
-//!   kyber-bots apply scout bench  only those bots
+//!   kyber-bots apply scout bench  only those bots (with all their instances)
 //!
 //! The old config.yaml and SOUL.md are kept as *.bak-<time> before any change. Cron jobs
 //! from bots.toml are created paused; one that already exists by name is left alone.
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
-use kyber_bots::{Env, load_bots, sync};
+use kyber_bots::{Env, all_agents, load_bots, matrix_profiles, sync};
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Mode {
@@ -69,6 +69,20 @@ fn main() -> Result<()> {
         .collect();
     if !unknown.is_empty() {
         bail!("unknown bot(s): {}", unknown.join(", "));
+    }
+    let agents = all_agents(&file)?;
+    if let Some(have) = matrix_profiles(&env.repo)? {
+        let missing: Vec<&str> = agents
+            .iter()
+            .filter(|a| !have.contains(a))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "note: no Matrix account in gateway/accounts.toml for: {} (add one per agent, then run hermes-env)",
+                missing.join(", ")
+            );
+        }
     }
     let dry = args.mode == Mode::Plan;
     for name in &names {

@@ -7,6 +7,10 @@
 //! 4. `profiles/<bot>/overlay.yaml`: bot-specific extras
 //!
 //! Maps merge key by key; lists are replaced, except `approvals.deny`, which is the union.
+//!
+//! `SOUL.md` is the bot's own `profiles/<bot>/SOUL.md`, then the shared `profiles/RULES.md`,
+//! then a line naming the agent. A bot with `instances = N` gets N agents (`bench`, `bench-2`, ...)
+//! with the same persona and config but their own memory; cron jobs go to the first one only.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +22,9 @@ use serde_norway::{Mapping, Value};
 
 /// Lists that are joined rather than replaced when layers merge.
 const UNION_LISTS: [&[&str]; 1] = [&["approvals", "deny"]];
+
+/// Most agents one bot may have.
+pub const MAX_INSTANCES: u32 = 8;
 
 const MANAGED_HEADER: &str = "# Managed in part by Kyber's kyber-bots; edits to managed keys are overwritten.\n";
 
@@ -33,8 +40,15 @@ pub struct Bot {
     /// Hermes agent name; the bot's own name if left out.
     pub agent: Option<String>,
     pub description: String,
+    /// How many agents run this bot (default 1). Each has its own memory and Matrix account.
+    #[serde(default = "one")]
+    pub instances: u32,
     #[serde(default)]
     pub cron: Vec<CronJob>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +83,9 @@ pub fn load_bots(path: &Path) -> Result<BotsFile> {
         if bot.description.trim().is_empty() {
             bail!("bots.{name}: description is empty");
         }
+        if !(1..=MAX_INSTANCES).contains(&bot.instances) {
+            bail!("bots.{name}: instances must be 1 to {MAX_INSTANCES}");
+        }
         for job in &bot.cron {
             if job.name.trim().is_empty() || job.schedule.trim().is_empty() || job.prompt.trim().is_empty() {
                 bail!("bots.{name}: every cron job needs a name, a schedule and a prompt");
@@ -82,6 +99,75 @@ impl Bot {
     pub fn agent<'a>(&'a self, bot: &'a str) -> &'a str {
         self.agent.as_deref().unwrap_or(bot)
     }
+
+    /// One Hermes agent name per instance: `bench`, `bench-2`, `bench-3`, ...
+    pub fn agents(&self, bot: &str) -> Vec<String> {
+        let base = self.agent(bot);
+        (1..=self.instances)
+            .map(|i| {
+                if i == 1 {
+                    base.to_string()
+                } else {
+                    format!("{base}-{i}")
+                }
+            })
+            .collect()
+    }
+}
+
+/// Every agent name across all bots, checked for clashes (e.g. a bot named `bench-2`).
+pub fn all_agents(file: &BotsFile) -> Result<Vec<String>> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    for (name, bot) in &file.bots {
+        for agent in bot.agents(name) {
+            if !seen.insert(agent.clone()) {
+                bail!("agent name {agent} is used twice (check bots.{name})");
+            }
+            out.push(agent);
+        }
+    }
+    Ok(out)
+}
+
+/// Hermes agents that have a Matrix account in `gateway/accounts.toml` (step 2), if that file exists.
+pub fn matrix_profiles(repo: &Path) -> Result<Option<Vec<String>>> {
+    let path = repo.join("gateway/accounts.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let doc: toml::Table = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+    let accounts = doc
+        .get("account")
+        .and_then(|a| a.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(Some(
+        accounts
+            .iter()
+            .filter_map(|a| a.get("profile")?.as_str().map(String::from))
+            .collect(),
+    ))
+}
+
+/// The SOUL.md an agent gets: the bot's persona, the shared rules, and its own name.
+pub fn soul_text(env: &Env, bot_name: &str, bot: &Bot, agent: &str) -> Result<String> {
+    let read = |p: PathBuf| std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()));
+    let own = read(env.bots_dir.join("profiles").join(bot_name).join("SOUL.md"))?;
+    let rules = read(env.bots_dir.join("profiles/RULES.md"))?;
+    let mut out = format!(
+        "{}\n\n{}\n\nYour Hermes agent name is `{agent}`.",
+        own.trim_end(),
+        rules.trim_end()
+    );
+    if bot.instances > 1 {
+        out.push_str(&format!(
+            " You are one of {} agents running this persona; they may hold different memories.",
+            bot.instances
+        ));
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 impl Env {
@@ -248,11 +334,24 @@ fn run(cmd: &[String], dry: bool, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-/// Plans (`dry`) or applies one bot's agent, SOUL.md, config.yaml and cron jobs. Returns what it did.
+/// Plans (`dry`) or applies every agent of one bot: SOUL.md, config.yaml and cron jobs. Returns what it did.
 pub fn sync(env: &Env, name: &str, bot: &Bot, dry: bool) -> Result<String> {
-    let agent = bot.agent(name);
+    let mut out = String::new();
+    for (i, agent) in bot.agents(name).iter().enumerate() {
+        out.push_str(&sync_agent(env, name, bot, agent, i == 0, dry)?);
+    }
+    Ok(out)
+}
+
+fn sync_agent(env: &Env, name: &str, bot: &Bot, agent: &str, first: bool, dry: bool) -> Result<String> {
     let home = env.agent_dir(agent);
     let mut out = format!("\n== {name} (Hermes agent '{agent}')\n");
+    let cron: &[CronJob] = if first { &bot.cron } else { &[] };
+    let description = if first {
+        bot.description.clone()
+    } else {
+        format!("{} (another instance of {name})", bot.description)
+    };
 
     if !home.exists() {
         let create = [
@@ -261,21 +360,20 @@ pub fn sync(env: &Env, name: &str, bot: &Bot, dry: bool) -> Result<String> {
             "create",
             agent,
             "--description",
-            &bot.description,
+            &description,
         ]
         .map(String::from);
         run(&create, dry, &mut out)?;
         if dry {
             out.push_str("  (agent doesn't exist yet: SOUL.md, config.yaml and cron follow once it's created)\n");
-            for job in &bot.cron {
+            for job in cron {
                 out.push_str(&format!("  would add paused cron job: {} {}\n", job.name, job.schedule));
             }
             return Ok(out);
         }
     }
 
-    let soul_src = env.bots_dir.join("profiles").join(name).join("SOUL.md");
-    let soul = std::fs::read_to_string(&soul_src).with_context(|| format!("reading {}", soul_src.display()))?;
+    let soul = soul_text(env, name, bot, agent)?;
     let soul_dst = home.join("SOUL.md");
     if std::fs::read_to_string(&soul_dst).ok().as_deref() != Some(soul.as_str()) {
         out.push_str(&format!("  SOUL.md -> {}\n", soul_dst.display()));
@@ -319,7 +417,7 @@ pub fn sync(env: &Env, name: &str, bot: &Bot, dry: bool) -> Result<String> {
     }
 
     let have = env.existing_job_names(agent);
-    for job in &bot.cron {
+    for job in cron {
         if have.contains(&job.name) {
             out.push_str(&format!("  cron job {} already exists (left as is)\n", job.name));
         } else {
