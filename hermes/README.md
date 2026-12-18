@@ -1,5 +1,7 @@
 # Step 1 — Hermes on the desktop, small local model
 
+> Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults (Qwen3.5-4B, thinking off) and logs a row in `docs/model-log.md`.
+
 Goal: prove the plumbing (Hermes ↔ local OpenAI-compatible endpoint ↔ tool calls) before the rig arrives. No bots, no gateway, no Docker yet.
 
 ```mermaid

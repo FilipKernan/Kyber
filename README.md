@@ -17,6 +17,15 @@ flowchart TB
   MON["Rig monitor (plain Python)"] -. alerts .-> GW
 ```
 
+## Quick start
+
+```bash
+./scripts/kyber-up.sh desktop   # step 1, on the desktop
+./scripts/kyber-up.sh matrix    # step 2, on the machine that keeps the gateway
+```
+
+Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
+
 ## Build order
 
 | Step | What | Folder | Status |
