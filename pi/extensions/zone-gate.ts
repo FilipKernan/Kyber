@@ -8,7 +8,7 @@
 //   - git push, skipped commit hooks, hook/worktree setup, edits to zones.yaml
 // Shell commands can still write files, so pi/hooks/pre-commit re-checks every commit.
 //
-// Env (set by pi/runner/kyber_task.py): KYBER_TASK_DIR, KYBER_STAGE, KYBER_SPEC_APPROVED.
+// Env (set by kyber-task pi): KYBER_TASK_DIR, KYBER_STAGE, KYBER_SPEC_APPROVED.
 // Without KYBER_TASK_DIR only the zone, region and git rules apply.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";

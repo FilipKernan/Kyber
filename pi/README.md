@@ -20,12 +20,11 @@ flowchart LR
 
 | Path | What |
 |---|---|
-| `runner/kyber_task.py` | The runner: `new`, `list`, `show`, `check`, `advance`, `pi`. Stdlib only |
-| `runner/kyber_zones.py` | `zones.yaml` matching and `HUMAN-OWNED` regions (shared by runner and hook) |
+| `runner/` | Rust crate. `kyber-task` is the runner (`new`, `list`, `show`, `check`, `advance`, `pi`, and `pre-commit` for the hook); `src/zones.rs` does `zones.yaml` matching and `HUMAN-OWNED` regions |
 | `extensions/zone-gate.ts` | Pi extension that blocks tool calls breaking the rules below |
-| `extensions/zone-core.ts` | The gate's rules as plain functions (same as `kyber_zones.py`) |
-| `hooks/pre-commit` | Backstop: re-checks every agent commit, since shell commands can write files |
-| `runner/tasks_mcp.py` | Read-only MCP server (`list_tasks`, `show_task`) for Dispatcher's morning summary |
+| `extensions/zone-core.ts` | The gate's rules as plain functions (same as `runner/src/zones.rs`) |
+| `hooks/pre-commit` | Backstop: re-checks every agent commit, since shell commands can write files. A shell shim that calls `kyber-task pre-commit` |
+| `kyber-tasks-mcp` (in `runner/`) | Read-only MCP server (`list_tasks`, `show_task`) for Dispatcher's morning summary |
 | `mcp.example.json` | Points Pi at the step 3 gateway; copy to `~/.pi/agent/mcp.json` |
 | `icm/template/` | Stage folders `01_brief` … `05_merge`, each with a `CONTEXT.md` contract and an `out.md` |
 | `icm/new-task.sh` | Folder only, no worktree. Kept for quick dry runs; the runner replaces it |
@@ -35,7 +34,8 @@ flowchart LR
 ## A task, start to finish
 
 ```bash
-R=pi/runner/kyber_task.py
+cargo install --path pi/runner --locked     # once: puts kyber-task and kyber-tasks-mcp in ~/.cargo/bin
+R=kyber-task
 cp pi/zones.example.yaml ~/code/robot/zones.yaml        # once per repo, then edit and commit it
 $R new 007 "Tunable planner cost" "Make the planner cost weights configurable" \
    --repo ~/code/robot --test "colcon test --packages-select planner"
@@ -61,7 +61,7 @@ What `advance` checks, on top of the `## Gate` boxes you tick:
 
 ## The zone gate
 
-`kyber_task.py pi` starts Pi in the worktree with `-e extensions/zone-gate.ts` and `KYBER_TASK_DIR`, `KYBER_STAGE`, `KYBER_SPEC_APPROVED`, `KYBER_AGENT=1`. Before a tool runs, the extension blocks:
+`kyber-task pi` starts Pi in the worktree with `-e extensions/zone-gate.ts` and `KYBER_TASK_DIR`, `KYBER_STAGE`, `KYBER_SPEC_APPROVED`, `KYBER_AGENT=1`. Before a tool runs, the extension blocks:
 
 - writing or editing Own-zone files, except scaffolding in 02 with an approved spec
 - any change to a `HUMAN-OWNED` … `END HUMAN-OWNED` region, in any file (edits are simulated first)
@@ -73,13 +73,13 @@ Shell commands can still write files, so the runner sets the worktree's `core.ho
 
 ## Tools (MCP)
 
-Pi has built-in MCP. Copy `mcp.example.json` to `~/.pi/agent/mcp.json` and put the gateway key in `KYBER_MCP_KEY`. Keep it user-level: project `.pi/mcp.json` only loads after you trust the project. After PR #3 merges, add a `[bots.pi]` entry to `mcp/tools.toml` (papers read tools, `list_tasks`, `show_task`) and set `servers.tasks` to `ready` with `url = "http://127.0.0.1:8941/mcp"`, then re-render. Start the task server with `python3 pi/runner/tasks_mcp.py --http 8941`.
+Pi has built-in MCP. Copy `mcp.example.json` to `~/.pi/agent/mcp.json` and put the gateway key in `KYBER_MCP_KEY`. Keep it user-level: project `.pi/mcp.json` only loads after you trust the project. After PR #3 merges, add a `[bots.pi]` entry to `mcp/tools.toml` (papers read tools, `list_tasks`, `show_task`) and set `servers.tasks` to `ready` with `url = "http://127.0.0.1:8941/mcp"`, then re-render. Start the task server with `kyber-tasks-mcp --http 8941`.
 
 ## Tests
 
 ```bash
-python3 -m unittest discover -s pi/tests     # runner, zones, hook: a task through all five stages
-node --test pi/tests/zone-core.test.ts       # gate rules (Node 22.18+), same cases as the Python
+cargo test --manifest-path pi/runner/Cargo.toml   # runner, zones, hook, MCP: a task through all five stages
+node --test pi/tests/zone-core.test.ts             # gate rules (Node 22.18+), same cases as the Rust
 ```
 
 ## Defaults I picked (change freely)

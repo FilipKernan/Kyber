@@ -12,12 +12,12 @@ const ctx = (stage: string, specApproved = false): Ctx => ({
   worktree: "/w/task-1", taskDir: "/h/kyber/tasks/task-1", stage, specApproved, zones,
 });
 
-test("zones match the Python cases", () => {
+test("zones match the Rust cases", () => {
   assert.equal(zones.rules.length, 5);
   for (const [p, want] of cases.zone_cases) assert.equal(zoneOf(zones, p), want, p);
 });
 
-test("regions match the Python cases", () => {
+test("regions match the Rust cases", () => {
   for (const c of cases.region_cases) assert.deepEqual(regionsBroken(cases.region_before, c.after), c.broken);
 });
 

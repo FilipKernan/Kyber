@@ -1,54 +1,13 @@
-#!/usr/bin/env python3
-"""Kyber pre-commit backstop for agent commits (KYBER_AGENT=1, set by the task runner).
-
-Pi's zone gate checks edit/write tools, but a shell command can write any file, so this
-re-checks what is actually staged:
-  - Own-zone files change only in 02_scaffold with an approved spec (KYBER_SPEC_APPROVED=1)
-  - no HUMAN-OWNED region is changed or removed (compared with HEAD)
-  - zones.yaml isn't changed
-Your own commits (no KYBER_AGENT) pass straight through. The runner installs this as the
-worktree's core.hooksPath, so the repo's own hooks don't run inside task worktrees.
-"""
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-if os.environ.get("KYBER_AGENT") != "1":
-    sys.exit(0)
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "runner"))
-import kyber_zones as kz  # noqa: E402
-
-
-def git(*a: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *a], capture_output=True, text=True)
-
-
-top = Path(git("rev-parse", "--show-toplevel").stdout.strip())
-stage = os.environ.get("KYBER_STAGE", "")
-spec_ok = os.environ.get("KYBER_SPEC_APPROVED") == "1"
-zones = kz.load_zones(top)
-problems = []
-out = git("diff", "--cached", "--name-status", "--no-renames").stdout
-for row in out.splitlines():
-    status, _, rel = row.partition("\t")
-    if rel == "zones.yaml":
-        problems.append("zones.yaml is yours to change")
-        continue
-    if kz.zone_of(zones, rel) == "own" and not (stage == "02_scaffold" and spec_ok):
-        problems.append(f"{rel} is Own-zone (stage {stage or '?'}, spec {'approved' if spec_ok else 'not approved'})")
-        continue
-    before = git("show", f"HEAD:{rel}")
-    if before.returncode:
-        continue  # new file: any regions in it are new
-    after = "" if status.startswith("D") else git("show", f":{rel}").stdout
-    broken = kz.regions_preserved(before.stdout, after)
-    if broken:
-        problems.append(f"{rel}: HUMAN-OWNED region(s) changed or removed: {', '.join(broken)}")
-
-if problems:
-    print("Kyber pre-commit: agent commit blocked", file=sys.stderr)
-    for p in problems:
-        print(f"  - {p}", file=sys.stderr)
-    sys.exit(1)
+#!/bin/sh
+# Kyber pre-commit backstop for agent commits (KYBER_AGENT=1, set by `kyber-task pi`).
+#
+# Pi's zone gate checks edit/write tools, but a shell command can write any file, so
+# `kyber-task pre-commit` re-checks what is actually staged:
+#   - Own-zone files change only in 02_scaffold with an approved spec (KYBER_SPEC_APPROVED=1)
+#   - no HUMAN-OWNED region is changed or removed (compared with HEAD)
+#   - zones.yaml isn't changed
+# Your own commits (no KYBER_AGENT) pass straight through. The runner installs this folder as the
+# worktree's core.hooksPath, so the repo's own hooks don't run inside task worktrees.
+# If kyber-task can't be found, the agent's commit fails rather than skipping the check.
+[ "$KYBER_AGENT" = 1 ] || exit 0
+exec "${KYBER_TASK_BIN:-kyber-task}" pre-commit

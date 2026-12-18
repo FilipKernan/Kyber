@@ -1,4 +1,4 @@
-// Pure rules for the zone gate. Same behaviour as pi/runner/kyber_zones.py; both are
+// Pure rules for the zone gate. Same behaviour as pi/runner/src/zones.rs; both are
 // tested against the same cases (pi/tests). No Pi imports here, so `node --test` runs it.
 
 export type Zone = "own" | "delegate";
