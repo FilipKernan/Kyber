@@ -108,5 +108,5 @@ task-<id>/
 - Chat: Matrix vs Signal
 - Task board: Gitea vs markdown queue (ICM leans toward a markdown queue: task board and stage folders would be the same files)
 - MCP gateway: MetaMCP vs Docker MCP Gateway
-- Which local model serves Hermes (it needs reliable tool calling); for small models, put the [forge](https://github.com/antoinezambelli/forge) proxy in front of llama-server (see open-choices.md, choice 4)
+- Which local model serves Hermes (it needs reliable tool calling); for small models, put the [forge](https://github.com/antoinezambelli/forge) proxy in front of llama-server (setup in hermes/README.md)
 - ICM: confirm that stage-scoped context holds up with the local model before using it for all Pi tasks
