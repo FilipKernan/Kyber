@@ -52,6 +52,21 @@ Hermes Kanban wasn't in the spec. It could cover bot hand-offs (Hermes' side), w
 
 Hermes needs ≥ 64K context and structured tool calls; Hermes' docs list Llama 3.x, Qwen 2.5 (incl. Coder), Hermes 2/3, Mistral, DeepSeek and Functionary as having native llama.cpp tool-call support. `hermes/check_endpoint.py` tests a candidate in under a minute.
 
+**forge for small models (added 2026-12-15).** [forge](https://github.com/antoinezambelli/forge) (MIT, `pip install forge-guardrails`, 0.11.1 on PyPI) is a tool-calling reliability layer for self-hosted models. In proxy mode it sits between Hermes or Pi and llama-server and speaks the same OpenAI API, so nothing else changes:
+
+```
+Hermes / Pi ──► forge proxy 127.0.0.1:8081 ──► llama-server 127.0.0.1:8080
+```
+
+| forge does | Why it matters here |
+|---|---|
+| Checks every tool call against the request's tool list | Catches unknown tool names and bad arguments before Hermes sees them |
+| Rescues tool calls in the wrong format (JSON in a code fence, Mistral `[TOOL_CALLS]`, Qwen `<tool_call>` XML) | The "tool call shows as JSON text" failure in step 1 |
+| Retries with a correction, up to 3 times, as one request | Small models get a second try without Hermes knowing |
+| Publishes an eval suite and per-model sampling defaults | A second test for picking the model, beside `check_endpoint.py` |
+
+Its README reports an 8B model going from single digits to 84% on its own 26-scenario suite (their numbers, not measured here). Limits: the proxy returns streamed replies only after the whole answer is done, it doesn't compact history or enforce step order (that's its Python `WorkflowRunner`), and it doesn't authenticate callers, so it stays on 127.0.0.1. How to run it is in [`hermes/README.md`](../hermes/README.md#optional-forge-proxy-for-small-models).
+
 **Question:** which small model for the step 1 desktop test (whatever fits your current GPU at Q4+), and which rig model for Hermes day-to-day? Log results in [`model-log.md`](model-log.md).
 
 ### Candidates as of 2026-12-15

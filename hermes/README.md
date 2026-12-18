@@ -47,6 +47,26 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 - [ ] `hermes -p kyber-lab` survives a 10-turn chat without the context error
 - [ ] Note the model, quant, tok/s and any failures in [`docs/model-log.md`](../docs/model-log.md)
 
+## Optional: forge proxy for small models
+
+[forge](https://github.com/antoinezambelli/forge) sits between Hermes and llama-server and repairs or retries bad tool calls. Run the step 1 checks once without it and once with it, and log both in `model-log.md`, so you see what it adds for your model.
+
+```bash
+# Python 3.12+, its own venv
+python3 -m venv ~/kyber/venvs/forge && ~/kyber/venvs/forge/bin/pip install "forge-guardrails==0.11.1"
+
+# terminal C, with llama-server already on 8080
+~/kyber/venvs/forge/bin/python -m forge.proxy --backend-url http://127.0.0.1:8080 --backend llamaserver --host 127.0.0.1 --port 8081
+
+# same checks, now through forge
+python3 hermes/check_endpoint.py --base-url http://127.0.0.1:8081/v1
+./hermes/setup-profile.sh <model-id> http://127.0.0.1:8081/v1
+```
+
+Pi uses the same switch: set `baseUrl` in `~/.pi/agent/models.json` to `http://127.0.0.1:8081/v1`. Set the sampling values from the model card yourself (forge's [model registry](https://github.com/antoinezambelli/forge/blob/main/docs/MODEL_REGISTRY.md) lists them), since the proxy doesn't apply its own defaults.
+
+Verify on first run: Hermes streams, and forge sends the reply only once it's complete, so check that Hermes still shows the answer and doesn't time out on long tool chains. The routing log in PR #7 can use it too, through `KYBER_LLM_URL`.
+
 ## If it breaks
 
 | Symptom | Fix |
