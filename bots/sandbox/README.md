@@ -3,7 +3,8 @@
 Each bot gets its own long-lived Docker container through Hermes' Docker terminal
 backend. Its `/workspace` and `/root` survive restarts; installed packages stay.
 [`sandboxes.toml`](sandboxes.toml) says what each bot's container looks like, and
-`render.py` turns it into the `terminal:` block for that bot's `config.yaml`.
+`kyber-sandbox` (a small Rust CLI in this folder) turns it into the `terminal:` block for that bot's `config.yaml`.
+It checks the whole file first, so a typo'd table name or a bad mount stops it before anything is written.
 
 ## Defaults I picked
 
@@ -24,14 +25,17 @@ Why these:
 - **Bench never touches the original bags.** Bags are `:ro`; everything it makes lands in `bench-out`.
 - **GPU off.** `gpu = true` for Bench adds `--gpus=all` once the GPU can be shared with the model.
 - **Hardening kept.** Hermes runs containers with all capabilities dropped and `no-new-privileges`;
-  `render.py` refuses `--privileged`, `--cap-add`, `--user`, `--network`, `--pid` and `--ipc=host`.
+  `kyber-sandbox` refuses `--privileged`, `--cap-add`, `--user`, `--network`, `--pid` and `--ipc=host`.
 - **Host folders** are in `[paths]`: `~/kyber/data/rosbags`, `~/kyber/bench-out`, `~/kyber/reports`, `~/code`. Change them there.
 
 ## Run it
 
 ```bash
 bots/sandbox/build-images.sh                 # Bench and Reporter images
-python3 bots/sandbox/render.py --mkdirs      # out/<bot>.yaml, and the host folders
+cargo install --path bots/sandbox --locked   # kyber-sandbox (Rust 1.85+)
+kyber-sandbox --config bots/sandbox/sandboxes.toml --out bots/sandbox/out --mkdirs
+#   out/<bot>.yaml, and the host folders
+#   (or: cargo run --manifest-path bots/sandbox/Cargo.toml -- --mkdirs)
 # paste out/<bot>.yaml into that bot's config.yaml (step 5 does this for you)
 ```
 
@@ -45,7 +49,7 @@ python3 bots/sandbox/render.py --mkdirs      # out/<bot>.yaml, and the host fold
 ## Verify on first run
 
 The two Dockerfiles weren't built here (no access to the ROS package server from this machine).
-`python3 -m unittest discover -s bots/sandbox/tests` passes.
+`cargo test --manifest-path bots/sandbox/Cargo.toml` passes, and the output matches the Python renderer it replaced.
 
 Docs: Hermes configuration, "Docker backend" section (`terminal.*` keys), in the
 [Hermes Agent repo](https://github.com/NousResearch/hermes-agent).

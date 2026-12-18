@@ -1,7 +1,7 @@
 # Each bot's persistent computer: Hermes' Docker terminal backend, one long-lived
 # container per bot (labelled with its Hermes agent), its own /workspace and /root.
 #
-#   python3 bots/sandbox/render.py      ->  bots/sandbox/out/<bot>.yaml  (a `terminal:` block)
+#   kyber-sandbox                       ->  bots/sandbox/out/<bot>.yaml  (a `terminal:` block)
 #
 # Keys under [defaults] and [bots.<name>] map 1:1 to Hermes `terminal.*` keys,
 # except these Kyber shortcuts:
