@@ -1,0 +1,20 @@
+[package]
+name = "kyber-sandbox"
+version = "0.1.0"
+edition = "2024"
+description = "Renders each Kyber bot's Hermes terminal: block from sandboxes.toml"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"

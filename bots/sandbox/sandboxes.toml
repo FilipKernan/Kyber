@@ -1,0 +1,90 @@
+# Each bot's persistent computer: Hermes' Docker terminal backend, one long-lived
+# container per bot (labelled with its Hermes agent), its own /workspace and /root.
+#
+#   kyber-sandbox                       ->  bots/sandbox/out/<bot>.yaml  (a `terminal:` block)
+#
+# Keys under [defaults] and [bots.<name>] map 1:1 to Hermes `terminal.*` keys (only the
+# ones kyber-sandbox knows; it refuses the rest), except these Kyber keys:
+#   gpu = true | <index>   adds --gpus=all, or --gpus=device=<index>
+#   mounts = [...]         "path-key:container-path[:rw]", path-key from [paths]; read-only unless :rw
+#   pids_limit = 512       process cap per container (the default)
+# kyber-sandbox also refuses: any backend but docker, raw docker_volumes, docker run flags
+# other than --shm-size, sensitive host folders (~/.ssh, ~/.hermes, the Docker socket, ...),
+# a host folder that one bot can write and another bot mounts, and secret-looking env vars.
+# Browsing doesn't go through this container: bots use the Playwright MCP server (step 3).
+
+[paths]
+# Host folders. ~ is expanded when rendering. Change these to where your data lives.
+rosbags = "~/kyber/data/rosbags"
+bench_out = "~/kyber/bench-out"
+reports_out = "~/kyber/reports"
+repos = "~/code"
+critic_out = "~/kyber/critic-out"
+tasks = "~/kyber/tasks"
+archive = "~/kyber/archive"
+
+[defaults]
+backend = "docker"
+docker_image = "nousresearch/hermes-sandbox:desktop"
+docker_network = false            # no egress unless a bot needs it
+container_cpu = 2
+container_memory = 4096           # MB
+container_persistent = true
+docker_persist_across_processes = true
+docker_mount_cwd_to_workspace = false
+
+[bots.lab]
+docker_network = true             # step 1 test agent: behaves like a normal Hermes install
+
+[bots.scout]
+docker_network = true             # downloads PDFs to read them; browsing itself is via MCP
+container_cpu = 1
+container_memory = 2048
+
+[bots.dispatcher]
+container_cpu = 1
+container_memory = 1024
+
+[bots.brief]
+container_cpu = 1
+container_memory = 2048
+
+[bots.archivist]
+# Reads closed task folders, writes compressed copies and the index into the archive.
+docker_image = "kyber/reporter-sandbox:latest"   # has zstd and ripgrep
+pids_limit = 256
+container_cpu = 2
+container_memory = 2048
+mounts = ["tasks:/tasks", "archive:/archive:rw"]
+
+[bots.librarian]
+container_cpu = 1
+container_memory = 2048
+
+[bots.bench]
+# Rosbag replays, sim runs, plots, Foxglove layouts. Reads bags and repos, writes only bench_out
+# (instruments, and its own clones under out/git for low-overhead recording changes).
+docker_image = "kyber/bench-sandbox:lyrical"
+container_cpu = 8
+container_memory = 16384
+gpu = false                       # a GPU index (e.g. 1) once a card can be spared from the models
+pids_limit = 4096                 # ROS 2 nodes start many threads, and threads count
+mounts = ["rosbags:/data/rosbags", "repos:/repos", "bench_out:/workspace/out:rw"]
+docker_extra_args = ["--shm-size=2g"]
+
+[bots.critic]
+# Tests and toy examples that try to break an approach. Reads repos and bags, writes only critic_out.
+docker_image = "kyber/bench-sandbox:lyrical"
+container_cpu = 8
+container_memory = 16384
+pids_limit = 4096
+mounts = ["rosbags:/data/rosbags", "repos:/repos", "critic_out:/workspace/out:rw"]
+docker_extra_args = ["--shm-size=2g"]
+
+[bots.reporter]
+# Visual reports: reads the repos, writes only reports_out (reports, and its own clones under out/git).
+docker_image = "kyber/reporter-sandbox:latest"
+pids_limit = 1024
+container_cpu = 4
+container_memory = 8192
+mounts = ["repos:/repos", "reports_out:/workspace/out:rw"]
