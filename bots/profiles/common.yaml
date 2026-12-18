@@ -1,0 +1,18 @@
+# Applied to every Kyber bot's config.yaml before its own overlay.yaml.
+# Boundaries from the spec: bots draft, outbound waits for Filip's yes,
+# no cron-created cron, credentials only in the MCP gateway.
+approvals:
+  mode: smart              # an aux model clears low-risk commands; risky ones ask in Matrix
+  cron_mode: deny          # nightly runs can't wait for a yes, so anything that asks is refused
+  single_query_mode: deny
+  unattended_mode: deny
+  approvers: []            # only the requester (Filip, the only allowed Matrix user) answers
+  deny:                    # refused always, even if approvals are switched off
+    - "git push*"
+    - "gh pr merge*"
+    - "*curl*|*sh*"
+    - "*wget*|*sh*"
+cron:
+  allow_agent_scheduling: false   # a cron run can't create, edit or remove cron jobs
+memory:
+  memory_enabled: true

@@ -1,0 +1,7 @@
+# reporter: bot-specific Hermes settings, applied after common.yaml, the sandbox block and the MCP block.
+# Reporter may commit, on a branch it starts (see RULES.md); it can't rewrite history.
+approvals:
+  deny:                    # added to common.yaml's list
+    - "git reset*"
+    - "git checkout -- *"
+    - "git rebase*"
