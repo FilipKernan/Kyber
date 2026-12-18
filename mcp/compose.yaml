@@ -1,0 +1,83 @@
+# Upstream MCP servers for the Kyber gateway. Bots never talk to these directly:
+# they reach the gateway (MetaMCP or Docker MCP Gateway), which reaches these.
+#
+#   docker compose -f mcp/compose.yaml up -d --build
+#
+# Ports are published on 127.0.0.1 only, for the Docker MCP Gateway backend
+# (which runs on the host). MetaMCP joins the kyber-mcp network and uses the
+# service names instead.
+
+name: kyber-mcp
+
+services:
+  playwright:
+    image: mcr.microsoft.com/playwright/mcp:latest
+    container_name: kyber-playwright
+    init: true
+    restart: unless-stopped
+    entrypoint: node
+    command:
+      - /app/cli.js
+      - --headless
+      - --browser=chromium
+      - --no-sandbox
+      - --isolated            # profile in memory: no saved logins, several clients at once
+      - --host=0.0.0.0
+      - --port=8931
+      - --allowed-hosts=playwright,playwright:8931,localhost:8931,127.0.0.1:8931
+    ports:
+      - "127.0.0.1:8931:8931"
+    networks: [kyber-mcp]
+    shm_size: "1gb"
+
+  papers:
+    build: .                          # mcp/Dockerfile, the Rust kyber-papers server
+    image: kyber/papers-mcp:local
+    container_name: kyber-papers
+    restart: unless-stopped
+    environment:
+      # local: JSON files in the papers-data volume. surfsense: notes in SurfSense (below).
+      KYBER_PAPERS_STORE: ${KYBER_PAPERS_STORE:-local}
+      KYBER_PAPERS_DIR: /data
+      KYBER_PAPERS_ALLOWED_HOSTS: "papers,localhost,127.0.0.1"
+      KYBER_SURFSENSE_URL: http://surfsense/api
+      KYBER_SURFSENSE_WORKSPACE: ${KYBER_SURFSENSE_WORKSPACE:-My Workspace}
+    volumes:
+      - papers-data:/data
+    ports:
+      - "127.0.0.1:8940:8940"
+    networks: [kyber-mcp, kyber-papers]
+
+  # SurfSense's Docker image: the desktop app's stack, headless, with its web UI on
+  # port 80 inside. Start it with `--profile surfsense`.
+  # - Sign-in is off (SURFSENSE_AUTH=none) so the papers server can use its API.
+  #   That's safe only because nothing else can reach it: it sits on its own network
+  #   with the papers server alone (not on kyber-mcp, where the Playwright browser is),
+  #   and its port is published on the rig's 127.0.0.1 only.
+  # - The UI from your laptop: `ssh -L 4929:127.0.0.1:4929 <rig>`, then http://localhost:4929.
+  # - Pin SURFSENSE_VERSION once it works: its API isn't a frozen contract.
+  surfsense:
+    profiles: [surfsense]
+    image: ghcr.io/modsetter/surfsense:${SURFSENSE_VERSION:-latest}
+    container_name: kyber-surfsense
+    restart: unless-stopped
+    environment:
+      SURFSENSE_AUTH: none
+      SURFSENSE_ALLOWED_HOSTS: "surfsense,localhost,127.0.0.1"
+      SURFSENSE_LOCAL_PUBLIC_PORT: "4929"
+    volumes:
+      - surfsense-data:/data
+    ports:
+      - "127.0.0.1:4929:80"
+    networks: [kyber-papers]
+    stop_grace_period: 30s
+
+networks:
+  kyber-mcp:
+    name: kyber-mcp
+  kyber-papers:                       # SurfSense and the papers server only
+    name: kyber-papers
+
+volumes:
+  papers-data:
+  surfsense-data:

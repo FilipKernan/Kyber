@@ -46,6 +46,12 @@ Hermes Kanban wasn't in the spec. It could cover bot hand-offs (Hermes' side), w
 | Runs as | `docker compose` (app + Postgres), web UI | `docker mcp` CLI plugin; secrets/profiles are smoothest with Docker Desktop (profiles need `docker mcp feature enable profiles` elsewhere) |
 | Watch out | Author notes slower maintenance lately | Headless Linux (the rig) without Docker Desktop: check secrets support first |
 
+Found while building step 3 (2026-12-12):
+
+- Docker MCP Gateway runs on headless Linux without Docker Desktop (`DOCKER_MCP_IN_CONTAINER=1`), and reads secrets from a plain `.env` (`--secrets ./secrets.env`). The "check secrets support" worry above is answered.
+- MetaMCP API keys belong to a user, so one key opens every endpoint: per-bot filtering there guards against mistakes, not against a bot using another bot's endpoint. Docker gives each endpoint its own token.
+- Step 3 renders both from one tool matrix (`mcp/tools.toml`), so this choice only flips `backend =` there.
+
 **Question:** which one, given the rig is headless Linux? A 30-minute test of each on the desktop in step 3 would settle it.
 
 ## 4. Which local model serves Hermes
