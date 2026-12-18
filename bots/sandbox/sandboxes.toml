@@ -3,10 +3,14 @@
 #
 #   kyber-sandbox                       ->  bots/sandbox/out/<bot>.yaml  (a `terminal:` block)
 #
-# Keys under [defaults] and [bots.<name>] map 1:1 to Hermes `terminal.*` keys,
-# except these Kyber shortcuts:
-#   gpu = true          adds --gpus=all to docker_extra_args
-#   mounts = [...]      "path-key:container-path[:ro]", path-key from [paths]
+# Keys under [defaults] and [bots.<name>] map 1:1 to Hermes `terminal.*` keys (only the
+# ones kyber-sandbox knows; it refuses the rest), except these Kyber keys:
+#   gpu = true | <index>   adds --gpus=all, or --gpus=device=<index>
+#   mounts = [...]         "path-key:container-path[:rw]", path-key from [paths]; read-only unless :rw
+#   pids_limit = 512       process cap per container (the default)
+# kyber-sandbox also refuses: any backend but docker, raw docker_volumes, docker run flags
+# other than --shm-size, sensitive host folders (~/.ssh, ~/.hermes, the Docker socket, ...),
+# a host folder that one bot can write and another bot mounts, and secret-looking env vars.
 # Browsing doesn't go through this container: bots use the Playwright MCP server (step 3).
 
 [paths]
@@ -52,16 +56,18 @@ container_memory = 2048
 
 [bots.bench]
 # Rosbag replays, sim runs, plots, Foxglove layouts. Reads bags, writes only bench_out.
-docker_image = "kyber/bench-sandbox:jazzy"
+docker_image = "kyber/bench-sandbox:lyrical"
 container_cpu = 8
 container_memory = 16384
-gpu = false                       # true once the desktop GPU can be shared with the model
-mounts = ["rosbags:/data/rosbags:ro", "bench_out:/workspace/out"]
+gpu = false                       # a GPU index (e.g. 1) once a card can be spared from the models
+pids_limit = 4096                 # ROS 2 nodes start many threads, and threads count
+mounts = ["rosbags:/data/rosbags", "bench_out:/workspace/out:rw"]
 docker_extra_args = ["--shm-size=2g"]
 
 [bots.reporter]
-# Visual report per commit: reads the repo, writes only reports_out.
+# Visual reports: reads the repos, writes only reports_out.
 docker_image = "kyber/reporter-sandbox:latest"
+pids_limit = 1024
 container_cpu = 4
 container_memory = 8192
-mounts = ["repos:/repos:ro", "reports_out:/workspace/out"]
+mounts = ["repos:/repos", "reports_out:/workspace/out:rw"]

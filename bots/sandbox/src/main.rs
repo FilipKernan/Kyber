@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use kyber_sandbox::{host_dirs, load, resolve, to_yaml};
+use kyber_sandbox::{check_all, host_dirs, load, to_yaml, warnings};
 
 #[derive(Parser)]
 #[command(about = "Render each bot's Hermes terminal: block from sandboxes.toml")]
@@ -26,15 +26,22 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     let cfg = load(&args.config)?;
+    // Check every bot, alone and against each other, before writing anything.
+    let checked = check_all(&cfg)?;
+    for w in warnings(&cfg) {
+        eprintln!("note: {w}");
+    }
     if let Some(bot) = args.print {
-        print!("{}", to_yaml(&bot, &resolve(&cfg, &bot)?)?);
+        let (_, t) = checked
+            .iter()
+            .find(|(b, _)| *b == bot)
+            .ok_or_else(|| anyhow::anyhow!("no bot '{bot}' in sandboxes.toml"))?;
+        print!("{}", to_yaml(&bot, t)?);
         return Ok(());
     }
-    // Check every bot before writing anything.
-    let blocks = cfg
-        .bots
-        .keys()
-        .map(|b| Ok((b.clone(), to_yaml(b, &resolve(&cfg, b)?)?)))
+    let blocks = checked
+        .iter()
+        .map(|(b, t)| Ok((b.clone(), to_yaml(b, t)?)))
         .collect::<Result<Vec<_>>>()?;
     std::fs::create_dir_all(&args.out)?;
     for (bot, yaml) in &blocks {

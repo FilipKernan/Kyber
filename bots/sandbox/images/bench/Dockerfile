@@ -1,7 +1,8 @@
 # Bench sandbox: replay rosbags, run sims, make plots and Foxglove layouts.
-#   docker build -t kyber/bench-sandbox:jazzy bots/sandbox/images/bench
-# ROS 2 Jazzy matches the robot stack; change ROS_DISTRO to build another.
-ARG ROS_DISTRO=jazzy
+#   docker build -t kyber/bench-sandbox:lyrical bots/sandbox/images/bench
+# ROS 2 Lyrical Luth is the newest LTS (May 2026, supported to May 2031, Ubuntu 26.04).
+# Change ROS_DISTRO to build another distro.
+ARG ROS_DISTRO=lyrical
 FROM ros:${ROS_DISTRO}-ros-base
 ARG ROS_DISTRO
 RUN apt-get update && apt-get install -y --no-install-recommends \
