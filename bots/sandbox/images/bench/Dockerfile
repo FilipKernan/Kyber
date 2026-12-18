@@ -9,8 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-${ROS_DISTRO}-rosbag2-storage-mcap \
       ros-${ROS_DISTRO}-foxglove-bridge \
       python3-numpy python3-scipy python3-pandas python3-matplotlib python3-yaml \
-      git jq less \
+      git jq less build-essential cmake python3-colcon-common-extensions python3-pytest \
     && rm -rf /var/lib/apt/lists/*
+# /repos is mounted read-only; git needs to trust it to clone from it.
+RUN git config --system --add safe.directory '*'
 # Every shell the bot opens has ROS sourced.
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /etc/bash.bashrc
 ENV MPLBACKEND=Agg

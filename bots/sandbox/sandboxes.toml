@@ -19,6 +19,9 @@ rosbags = "~/kyber/data/rosbags"
 bench_out = "~/kyber/bench-out"
 reports_out = "~/kyber/reports"
 repos = "~/code"
+critic_out = "~/kyber/critic-out"
+tasks = "~/kyber/tasks"
+archive = "~/kyber/archive"
 
 [defaults]
 backend = "docker"
@@ -47,25 +50,39 @@ container_cpu = 1
 container_memory = 2048
 
 [bots.archivist]
-container_cpu = 1
-container_memory = 1024
+# Reads closed task folders, writes compressed copies and the index into the archive.
+docker_image = "kyber/reporter-sandbox:latest"   # has zstd and ripgrep
+pids_limit = 256
+container_cpu = 2
+container_memory = 2048
+mounts = ["tasks:/tasks", "archive:/archive:rw"]
 
 [bots.librarian]
 container_cpu = 1
 container_memory = 2048
 
 [bots.bench]
-# Rosbag replays, sim runs, plots, Foxglove layouts. Reads bags, writes only bench_out.
+# Rosbag replays, sim runs, plots, Foxglove layouts. Reads bags and repos, writes only bench_out
+# (instruments, and its own clones under out/git for low-overhead recording changes).
 docker_image = "kyber/bench-sandbox:lyrical"
 container_cpu = 8
 container_memory = 16384
 gpu = false                       # a GPU index (e.g. 1) once a card can be spared from the models
 pids_limit = 4096                 # ROS 2 nodes start many threads, and threads count
-mounts = ["rosbags:/data/rosbags", "bench_out:/workspace/out:rw"]
+mounts = ["rosbags:/data/rosbags", "repos:/repos", "bench_out:/workspace/out:rw"]
+docker_extra_args = ["--shm-size=2g"]
+
+[bots.critic]
+# Tests and toy examples that try to break an approach. Reads repos and bags, writes only critic_out.
+docker_image = "kyber/bench-sandbox:lyrical"
+container_cpu = 8
+container_memory = 16384
+pids_limit = 4096
+mounts = ["rosbags:/data/rosbags", "repos:/repos", "critic_out:/workspace/out:rw"]
 docker_extra_args = ["--shm-size=2g"]
 
 [bots.reporter]
-# Visual reports: reads the repos, writes only reports_out.
+# Visual reports: reads the repos, writes only reports_out (reports, and its own clones under out/git).
 docker_image = "kyber/reporter-sandbox:latest"
 pids_limit = 1024
 container_cpu = 4

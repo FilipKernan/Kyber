@@ -193,7 +193,7 @@ fn yaml_and_cli() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(dir.path().join("bench.yaml").exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), repo().bots.len());
-    assert_eq!(repo().bots.len(), 8);
+    assert_eq!(repo().bots.len(), 9);
 
     let one = Command::new(env!("CARGO_BIN_EXE_kyber-sandbox"))
         .args(["--print", "nobody"])

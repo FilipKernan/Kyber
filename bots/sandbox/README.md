@@ -12,21 +12,27 @@ It checks the whole file first, so a typo'd table name or a bad mount stops it b
 |---|---|---|---|---|
 | lab | Hermes sandbox | on | 2 / 4 GB | none |
 | scout | Hermes sandbox | on (PDF downloads) | 1 / 2 GB | none |
-| dispatcher, archivist | Hermes sandbox | **off** | 1 / 1 GB | none |
+| dispatcher | Hermes sandbox | **off** | 1 / 1 GB | none |
+| archivist | `kyber/reporter-sandbox` (has zstd, ripgrep) | **off** | 2 / 2 GB | tasks read-only, `archive` read-write |
 | brief, librarian | Hermes sandbox | **off** | 1 / 2 GB | none |
-| bench | `kyber/bench-sandbox:lyrical` (ROS 2 Lyrical, the newest LTS, on Ubuntu 26.04; rosbag2 MCAP, Foxglove bridge, matplotlib) | **off** | 8 / 16 GB | rosbags read-only, `bench-out` read-write |
+| bench | `kyber/bench-sandbox:lyrical` (ROS 2 Lyrical, the newest LTS, on Ubuntu 26.04; rosbag2 MCAP, Foxglove bridge, colcon, matplotlib) | **off** | 8 / 16 GB | rosbags and repos read-only, `bench-out` read-write |
+| critic | same image as bench | **off** | 8 / 16 GB | rosbags and repos read-only, `critic-out` read-write |
 | reporter | `kyber/reporter-sandbox` (Ubuntu 26.04 LTS, Python, matplotlib, `evo` for trajectories) | **off** | 4 / 8 GB | repos **read-only**, `reports` read-write |
 
 Why these:
 
 - **Network off by default.** Tools come through the MCP gateway (step 3), which runs on the host, so a
   bot's shell doesn't need the internet. Only lab and scout have it.
-- **Reporter reads code, can't change it.** The repo folder is mounted `:ro`, which enforces "read-only on code".
+- **Bots read your code, never change it.** The repo folder is mounted `:ro` for Bench, Critic and Reporter.
+  When they commit, it's in their own clone inside their output folder, on a branch they start; you
+  `git fetch ~/kyber/<bot>-out/git/<repo> <branch>` to look at it.
 - **Bench never touches the original bags.** Bags are `:ro`; everything it makes lands in `bench-out`.
 - **GPU off.** `gpu = true` for Bench adds `--gpus=all` once the GPU can be shared with the model.
 - **Hardening kept.** Hermes runs containers with all capabilities dropped and `no-new-privileges`.
   `kyber-sandbox` adds the checks below on top.
-- **Host folders** are in `[paths]`: `~/kyber/data/rosbags`, `~/kyber/bench-out`, `~/kyber/reports`, `~/code`. Change them there.
+- **Host folders** are in `[paths]`: `~/kyber/data/rosbags`, `~/kyber/bench-out`, `~/kyber/critic-out`, `~/kyber/reports`, `~/kyber/tasks`, `~/kyber/archive`, `~/code`. Change them there.
+- **Second instances** (`bench-2`, `critic-2` in step 5) get their own container with the same mounts as
+  their bot; each writes under its own agent name inside the output folder.
 
 ## Hardening
 
@@ -65,7 +71,7 @@ It also prints notes for images not pinned by digest and for bots with network a
 ## Run it
 
 ```bash
-bots/sandbox/build-images.sh                 # Bench and Reporter images
+bots/sandbox/build-images.sh                 # Bench/Critic and Reporter/Archivist images
 cargo install --path bots/sandbox --locked   # kyber-sandbox (Rust 1.88+)
 kyber-sandbox --config bots/sandbox/sandboxes.toml --out bots/sandbox/out --mkdirs
 #   out/<bot>.yaml, and the host folders
@@ -79,6 +85,8 @@ kyber-sandbox --config bots/sandbox/sandboxes.toml --out bots/sandbox/out --mkdi
 - [ ] a file written in scout's `/workspace` is still there after `hermes gateway restart`
 - [ ] in reporter's shell, `touch /repos/x` fails; in dispatcher's shell, `curl https://example.com` fails
 - [ ] bench can `ros2 bag info /data/rosbags/<bag>` and write a plot to `/workspace/out`
+- [ ] in critic's shell, `git clone /repos/<repo> /workspace/out/git/<repo>` works and `touch /repos/x` fails
+- [ ] in archivist's shell, `zstd` and `rg` run, and `touch /tasks/x` fails
 - [ ] in any bot's shell, `ls /var/run/docker.sock ~/.hermes` finds nothing, and `cat /proc/1/status | grep CapEff` shows all zeros
 - [ ] `docker inspect <container> --format '{{.HostConfig.PidsLimit}}'` shows the limit
 - [ ] from scout's shell, lab's container IP doesn't answer (`icc` off)
