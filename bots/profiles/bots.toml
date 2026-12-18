@@ -1,5 +1,5 @@
 # Kyber's bots: Hermes agent name, routing description, and scheduled jobs.
-# bots/setup.py reads this with each bot's SOUL.md and overlay.yaml.
+# kyber-bots (bots/setup/) reads this with each bot's SOUL.md and overlay.yaml.
 #
 # Cron jobs are created PAUSED. Start one with: hermes -p <bot> cron resume <name>
 # Times are America/Denver. Delivery "matrix" posts to the bot's home room (#kyber).

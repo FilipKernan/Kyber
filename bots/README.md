@@ -37,16 +37,16 @@ tools (step 3) and Docker computer (step 4). One Hermes gateway runs them all.
 ## Run it
 
 ```bash
-python3 -m pip install pyyaml               # setup.py merges YAML
-python3 bots/sandbox/render.py              # step 4 blocks (optional; skipped if missing)
-python3 mcp/render.py                       # step 3 blocks (optional; skipped if missing)
-python3 bots/setup.py                       # shows every change, writes nothing
-python3 bots/setup.py apply                 # creates agents, writes SOUL.md, merges config.yaml, adds paused cron
+cargo install --path bots/setup --locked    # kyber-bots (Rust 1.85+)
+kyber-sandbox                               # step 4 blocks (optional; skipped if missing)
+kyber-mcp                                   # step 3 blocks (optional; skipped if missing)
+kyber-bots                                  # shows every change, writes nothing
+kyber-bots apply                            # creates agents, writes SOUL.md, merges config.yaml, adds paused cron
 python3 gateway/kyber_matrix.py hermes-env  # step 2: Matrix tokens into each new agent's .env
 hermes gateway restart
 ```
 
-`setup.py` backs up `config.yaml` and `SOUL.md` before changing them, and leaves cron jobs that already exist alone.
+`kyber-bots` backs up `config.yaml` and `SOUL.md` before changing them, and leaves cron jobs that already exist alone.
 Re-run it after editing anything here.
 
 ## Done when
@@ -65,5 +65,5 @@ Re-run it after editing anything here.
 | `profiles/common.yaml` | settings every bot gets |
 | `profiles/<bot>/SOUL.md` | persona and rules |
 | `profiles/<bot>/overlay.yaml` | bot-specific settings |
-| `setup.py` | creates and syncs the agents |
+| `setup/` | `kyber-bots`, the Rust CLI that creates and syncs the agents (`cargo test --manifest-path bots/setup/Cargo.toml`) |
 | `sandbox/` | step 4, per-bot Docker computers |
