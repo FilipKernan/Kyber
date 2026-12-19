@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::{Paper, PaperStore, check_id, newest, normalize_tags, now, paper_id_for, rank};
+use super::{
+    Citation, Paper, PaperStore, check_id, citing, merge_citations, newest, normalize_tags, now, paper_id_for, rank,
+};
 
 pub struct LocalStore {
     root: PathBuf,
@@ -73,6 +75,7 @@ impl PaperStore for LocalStore {
             paper.added_at = now();
         }
         paper.tags = normalize_tags(&paper.tags);
+        paper.cites = merge_citations(&paper.id, &[], &paper.cites);
         self.write(&paper)?;
         Ok((paper, true))
     }
@@ -88,5 +91,18 @@ impl PaperStore for LocalStore {
         paper.tags = all;
         self.write(&paper)?;
         Ok(Some(paper))
+    }
+
+    fn add_citations(&self, id: &str, cites: &[Citation]) -> Result<Option<Paper>> {
+        let Some(mut paper) = self.get(id)? else {
+            return Ok(None);
+        };
+        paper.cites = merge_citations(&paper.id, &paper.cites, cites);
+        self.write(&paper)?;
+        Ok(Some(paper))
+    }
+
+    fn cited_by(&self, id: &str) -> Result<Vec<Paper>> {
+        Ok(citing(self.all()?, id))
     }
 }

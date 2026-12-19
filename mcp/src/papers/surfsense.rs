@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 use ureq::Agent;
 
-use super::{Paper, PaperStore, newest, normalize_tags, now, paper_id_for, rank};
+use super::{Citation, Paper, PaperStore, citing, merge_citations, newest, normalize_tags, now, paper_id_for, rank};
 
 const FENCE: &str = "```kyber-paper\n";
 const PAGE: usize = 200;
@@ -83,6 +83,19 @@ pub fn note_content(p: &Paper) -> String {
     }
     if !p.abstract_text.is_empty() {
         out += &format!("{}\n\n", p.abstract_text);
+    }
+    if !p.cites.is_empty() {
+        out += &format!("## Cites ({})\n\n", p.cites.len());
+        for c in &p.cites {
+            let year = c.year.map(|y| format!(" ({y})")).unwrap_or_default();
+            let url = if c.url.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", c.url)
+            };
+            out += &format!("- {}{year}{url}\n", c.title);
+        }
+        out += "\n";
     }
     let record = serde_json::to_string_pretty(p).expect("a paper always serializes");
     out += &format!(
@@ -200,6 +213,23 @@ impl SurfSenseStore {
             .map(|(doc, p)| (doc, p.clone()))
     }
 
+    /// Replace a paper's note text with its current record.
+    fn rewrite(&self, cache: &mut Cache, ws: i64, doc: i64, paper: &Paper) -> Result<()> {
+        let resp = self
+            .agent
+            .patch(format!("{}/{doc}", self.docs_url(ws)))
+            .send_json(json!({"content": note_content(paper)}))?;
+        let row: DocRow = self.read("edit note", resp)?;
+        cache.notes.insert(
+            doc,
+            Entry {
+                title: row.title,
+                paper: Some(paper.clone()),
+            },
+        );
+        Ok(())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -237,6 +267,7 @@ impl PaperStore for SurfSenseStore {
             paper.added_at = now();
         }
         paper.tags = normalize_tags(&paper.tags);
+        paper.cites = merge_citations(&paper.id, &[], &paper.cites);
         let title: String = paper.title.trim().chars().take(500).collect();
         let body = json!({
             "title": if title.is_empty() { paper.id.clone() } else { title },
@@ -266,18 +297,24 @@ impl PaperStore for SurfSenseStore {
         all.sort();
         all.dedup();
         paper.tags = all;
-        let resp = self
-            .agent
-            .patch(format!("{}/{doc}", self.docs_url(ws)))
-            .send_json(json!({"content": note_content(&paper)}))?;
-        let row: DocRow = self.read("edit note", resp)?;
-        cache.notes.insert(
-            doc,
-            Entry {
-                title: row.title,
-                paper: Some(paper.clone()),
-            },
-        );
+        self.rewrite(&mut cache, ws, doc, &paper)?;
         Ok(Some(paper))
+    }
+
+    fn add_citations(&self, id: &str, cites: &[Citation]) -> Result<Option<Paper>> {
+        let mut cache = self.lock();
+        let ws = self.refresh(&mut cache)?;
+        let Some((doc, mut paper)) = Self::find(&cache, id) else {
+            return Ok(None);
+        };
+        paper.cites = merge_citations(&paper.id, &paper.cites, cites);
+        self.rewrite(&mut cache, ws, doc, &paper)?;
+        Ok(Some(paper))
+    }
+
+    fn cited_by(&self, id: &str) -> Result<Vec<Paper>> {
+        let mut cache = self.lock();
+        self.refresh(&mut cache)?;
+        Ok(citing(Self::papers(&cache), id))
     }
 }

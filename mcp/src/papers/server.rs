@@ -1,7 +1,7 @@
 //! The papers MCP server.
 //!
-//! Read tools: search_papers, get_paper, recent_papers.
-//! Write tools: add_paper, tag_paper (internal to the paper store, never outbound).
+//! Read tools: search_papers, get_paper, recent_papers, get_citations.
+//! Write tools: add_paper, tag_paper, add_citations (internal to the paper store, never outbound).
 //! Runs behind the MCP gateway; bots never reach it directly.
 
 use std::sync::Arc;
@@ -13,10 +13,11 @@ use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Paper, PaperRef, PaperStore};
+use super::{Citation, CitationIn, Paper, PaperRef, PaperStore};
 
 const INSTRUCTIONS: &str = "Kyber's paper store. Search before adding; add_paper never overwrites. \
-Return references, not summaries written in place of reading.";
+Record what a paper cites with add_citations (or cites on add_paper); get_citations shows a paper's \
+references and the stored papers that cite it. Return references, not summaries written in place of reading.";
 
 fn clamp(limit: Option<u32>) -> usize {
     limit.unwrap_or(10).clamp(1, 50) as usize
@@ -56,6 +57,34 @@ pub struct AddArgs {
     /// Which bot or person filed it.
     #[serde(default)]
     pub added_by: String,
+    /// Papers this one cites, from its reference list.
+    #[serde(default)]
+    pub cites: Vec<CitationIn>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CiteArgs {
+    /// The citing paper (must be in the store).
+    pub paper_id: String,
+    /// Papers it cites. Repeats are merged, so adding the same list twice is safe.
+    pub cites: Vec<CitationIn>,
+}
+
+/// One reference, and whether the cited paper is in the store (then get_paper works on its id).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CitedPaper {
+    #[serde(flatten)]
+    pub citation: Citation,
+    pub in_store: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Citations {
+    pub paper: PaperRef,
+    /// What this paper cites.
+    pub cites: Vec<CitedPaper>,
+    /// Stored papers that cite this one, newest first.
+    pub cited_by: Vec<PaperRef>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,6 +122,33 @@ impl PapersServer {
         }
     }
 
+    async fn citations(&self, id: String) -> Answer<Citations> {
+        let found = self
+            .with_store(move |s| {
+                let Some(paper) = s.get(&id)? else {
+                    return Ok(Err(not_found(&id)));
+                };
+                let cites = paper
+                    .cites
+                    .iter()
+                    .map(|c| {
+                        Ok(CitedPaper {
+                            citation: c.clone(),
+                            in_store: s.get(&c.id)?.is_some(),
+                        })
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let cited_by = s.cited_by(&paper.id)?.iter().map(Paper::short).collect();
+                Ok(Ok(Citations {
+                    paper: paper.short(),
+                    cites,
+                    cited_by,
+                }))
+            })
+            .await??;
+        Ok(Json(found))
+    }
+
     /// Run a store call off the async runtime (the SurfSense store blocks on HTTP).
     async fn with_store<T, F>(&self, f: F) -> Result<T, String>
     where
@@ -109,6 +165,13 @@ impl PapersServer {
 
 fn not_found(id: &str) -> String {
     format!("no paper {id}")
+}
+
+fn resolve(cites: &[CitationIn]) -> Result<Vec<Citation>, String> {
+    cites
+        .iter()
+        .map(|c| c.resolve().map_err(|e| format!("{e:#}")))
+        .collect()
 }
 
 #[tool_router]
@@ -142,7 +205,9 @@ impl PapersServer {
 
     #[tool(description = "Add a paper. Leaves an existing paper with the same id unchanged.")]
     async fn add_paper(&self, Parameters(a): Parameters<AddArgs>) -> Answer<Added> {
+        let cites = resolve(&a.cites)?;
         let paper = Paper {
+            cites,
             url: a.url,
             authors: a.authors,
             year: a.year,
@@ -156,6 +221,26 @@ impl PapersServer {
             created,
             paper: paper.short(),
         }))
+    }
+
+    #[tool(description = "Record papers that a stored paper cites (its reference list). \
+Cited papers need not be in the store.")]
+    async fn add_citations(&self, Parameters(a): Parameters<CiteArgs>) -> Answer<Citations> {
+        let cites = resolve(&a.cites)?;
+        let id = a.paper_id.clone();
+        if self
+            .with_store(move |s| s.add_citations(&a.paper_id, &cites))
+            .await?
+            .is_none()
+        {
+            return Err(not_found(&id));
+        }
+        self.citations(id).await
+    }
+
+    #[tool(description = "What a stored paper cites, and which stored papers cite it.")]
+    async fn get_citations(&self, Parameters(a): Parameters<GetArgs>) -> Answer<Citations> {
+        self.citations(a.paper_id).await
     }
 
     #[tool(description = "Add tags to a stored paper.")]

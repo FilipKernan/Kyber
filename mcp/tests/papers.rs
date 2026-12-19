@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use kyber_mcp::papers::local::LocalStore;
 use kyber_mcp::papers::server::PapersServer;
 use kyber_mcp::papers::surfsense::{SurfSenseStore, note_content, parse_note};
-use kyber_mcp::papers::{Paper, PaperStore, paper_id_for};
+use kyber_mcp::papers::{Citation, CitationIn, Paper, PaperStore, paper_id_for};
 use serde_json::{Value, json};
 
 fn store_contract(store: &dyn PaperStore) {
@@ -53,6 +53,89 @@ fn store_contract(store: &dyn PaperStore) {
     assert!(store.tag("p-missing", &["x".into()]).unwrap().is_none());
     assert!(store.get("p-missing").unwrap().is_none());
     assert_eq!(store.recent(2).unwrap().len(), 2);
+
+    citations_contract(store, &p.id);
+}
+
+fn cite(title: &str, url: &str) -> Citation {
+    CitationIn {
+        paper_id: None,
+        title: title.into(),
+        url: url.into(),
+        year: None,
+    }
+    .resolve()
+    .unwrap()
+}
+
+/// `lio` is LIO-SAM (arxiv-2007.00258), already stored.
+fn citations_contract(store: &dyn PaperStore, lio: &str) {
+    // A new paper that cites LIO-SAM (stored) and LOAM (not stored), filed with its references.
+    let (fast, _) = store
+        .add(Paper {
+            url: "https://arxiv.org/abs/2010.08196".into(),
+            cites: vec![
+                cite("LIO-SAM", "https://arxiv.org/pdf/2007.00258v3"),
+                cite("LOAM", ""),
+                cite("LIO-SAM again", "https://arxiv.org/abs/2007.00258"),
+            ],
+            ..Paper::new("FAST-LIO")
+        })
+        .unwrap();
+    let ids: Vec<&str> = fast.cites.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, [lio, paper_id_for("LOAM", "").as_str()], "deduped by id");
+
+    // Later: one more reference, a repeat that fills in a year, and a self-citation that's dropped.
+    let mut loam = cite("LOAM", "");
+    loam.year = Some(2014);
+    let more = [
+        loam,
+        cite("Factor graphs", "https://x/fg"),
+        cite("FAST-LIO", "https://arxiv.org/abs/2010.08196"),
+    ];
+    let updated = store.add_citations(&fast.id, &more).unwrap().unwrap();
+    assert_eq!(updated.cites.len(), 3);
+    assert_eq!(updated.cites[1].year, Some(2014));
+    assert_eq!(store.get(&fast.id).unwrap().unwrap().cites, updated.cites);
+    assert!(store.add_citations("p-missing", &more).unwrap().is_none());
+
+    // The other direction: who cites LIO-SAM.
+    let by: Vec<String> = store.cited_by(lio).unwrap().into_iter().map(|p| p.id).collect();
+    assert_eq!(by, std::slice::from_ref(&fast.id));
+    assert!(store.cited_by(&fast.id).unwrap().is_empty());
+}
+
+#[test]
+fn citation_ids() {
+    let c = cite("LIO-SAM", "https://arxiv.org/abs/2007.00258");
+    assert_eq!(c.id, "arxiv-2007.00258");
+    let given = CitationIn {
+        paper_id: Some("p-abc".into()),
+        title: "x".into(),
+        url: String::new(),
+        year: None,
+    };
+    assert_eq!(given.resolve().unwrap().id, "p-abc");
+    let bad = CitationIn {
+        paper_id: Some("../x".into()),
+        ..given.clone()
+    };
+    assert!(bad.resolve().is_err());
+    let empty = CitationIn {
+        paper_id: None,
+        title: " ".into(),
+        url: String::new(),
+        year: None,
+    };
+    assert!(empty.resolve().is_err());
+}
+
+#[test]
+fn old_records_without_cites_still_read() {
+    let p: Paper = serde_json::from_str(r#"{"id": "p-1", "title": "T"}"#).unwrap();
+    assert!(p.cites.is_empty());
+    // and an empty list isn't written back
+    assert!(!serde_json::to_string(&p).unwrap().contains("cites"));
 }
 
 #[test]
@@ -84,10 +167,17 @@ fn note_round_trip() {
         year: Some(2024),
         abstract_text: "text with ``` fences".into(),
         tags: vec!["slam".into()],
+        cites: vec![Citation {
+            id: "arxiv-2007.00258".into(),
+            title: "LIO-SAM".into(),
+            url: "https://arxiv.org/abs/2007.00258".into(),
+            year: Some(2020),
+        }],
         ..Paper::new("T")
     };
     let note = note_content(&p);
     assert!(note.starts_with("# T\n\nA, B, 2024\n\nhttps://x\n\nTags: slam\n\n"));
+    assert!(note.contains("## Cites (1)\n\n- LIO-SAM (2020) https://arxiv.org/abs/2007.00258\n"));
     assert_eq!(parse_note(&note), Some(p));
     assert_eq!(parse_note("a plain note"), None);
 }
@@ -201,7 +291,7 @@ fn surfsense_store() {
     let store = SurfSenseStore::new(&base, "My Workspace");
     store_contract(&store);
     let st = state.lock().unwrap();
-    assert_eq!(st.notes.len(), 4); // three papers + the user's note
+    assert_eq!(st.notes.len(), 5); // four papers + the user's note
     assert!(
         st.notes
             .values()
@@ -237,6 +327,14 @@ fn server_lists_tools() {
     names.sort();
     assert_eq!(
         names,
-        ["add_paper", "get_paper", "recent_papers", "search_papers", "tag_paper"]
+        [
+            "add_citations",
+            "add_paper",
+            "get_citations",
+            "get_paper",
+            "recent_papers",
+            "search_papers",
+            "tag_paper"
+        ]
     );
 }
