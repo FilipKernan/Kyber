@@ -1,0 +1,112 @@
+# Runs on every PR and on main. Each job finds its own targets, so a new crate,
+# Dockerfile, test folder or script is checked without editing this file.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      crates: ${{ steps.find.outputs.crates }}
+      images: ${{ steps.find.outputs.images }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: find
+        run: |
+          # Every Cargo.toml is its own crate (no workspace).
+          echo "crates=$(git ls-files '*Cargo.toml' | xargs -n1 dirname | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+          # Build context = the folder holding the Dockerfile.
+          echo "images=$(git ls-files '*Dockerfile' | xargs -n1 dirname | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  rust:
+    needs: discover
+    name: rust (${{ matrix.crate }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.discover.outputs.crates) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.crate }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  node:
+    name: pi extension (node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22 # 22.18+ runs .ts tests without a build step
+      - run: node --test pi/tests/*.test.ts
+
+  python:
+    name: python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: |
+          # Stdlib-only tests next to each remaining Python tool.
+          for d in $(git ls-files '*/tests/test_*.py' | xargs -n1 dirname | sort -u); do
+            echo "::group::$d"
+            python -m unittest discover -s "$d" -v
+            echo "::endgroup::"
+          done
+
+  shell:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          shellcheck --version
+          # Warnings and errors fail the job; style notes don't.
+          git ls-files -z '*.sh' pi/hooks/pre-commit | xargs -0 shellcheck -S warning
+
+  docker:
+    needs: discover
+    name: docker (${{ matrix.context }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        context: ${{ fromJSON(needs.discover.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          CTX: ${{ matrix.context }}
+        run: docker build -t "kyber-ci/${CTX//\//-}" "$CTX"
+
+  compose:
+    name: compose files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          for f in $(git ls-files '*compose.yaml' '*compose.yml'); do
+            echo "$f"; docker compose -f "$f" config -q
+          done
