@@ -33,7 +33,7 @@ Which model fills which job on the rig. This matches the roster in the rig plan 
 
 ## Setup notes
 
-- **Serve:** `llama-server -hf ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M --jinja -ngl 99 -ot "per_layer_token_embd.weight=CPU" --load-mode mmap -c 65536`, pinned to one card with `CUDA_VISIBLE_DEVICES=0`. Check it with `hermes/check_endpoint.py` first.
+- **Serve:** `llama-server -hf ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M --jinja -ngl 99 -ot "per_layer_token_embd.weight=CPU" --load-mode mmap -c 65536`, pinned to one card with `CUDA_VISIBLE_DEVICES=0`. Check it with `kyber-check-endpoint` first.
 - **Sampling (thinking on):** temp 1.0, top_p 0.95, top_k 20, min_p 0.
 - **8-bit n-gram table:** the ggml-org file embeds its table below 8-bit (check the GGUF metadata). Unsloth ships the table as a separate file; use a Q8_0 table, requantizing it ourselves (~22 GB) if none is published, and load it with `--ple`.
 - **8-bit weights:** Q8_0 (~40 GB of weights) needs both V100s, so use it only while the interactive heavy slot is idle.
@@ -41,7 +41,7 @@ Which model fills which job on the rig. This matches the roster in the rig plan 
 
 ## Open points
 
-- Whether Qwen 4's tool calls parse cleanly in llama-server. `check_endpoint.py` settles it.
+- Whether Qwen 4's tool calls parse cleanly in llama-server. `kyber-check-endpoint` settles it.
 - Whether the Qwen 4 and DeepSeek-V4.1 kernels run on V100. No report found either way.
 - Whether the daily driver and Flash-Next can each keep one V100: Lapilli's published runs use both cards. If it needs both, the daily driver drops to RAM or unloads while Flash-Next runs.
 - How fast DeepSeek decodes with part of its weights paged from NVMe.

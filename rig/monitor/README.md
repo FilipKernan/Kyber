@@ -1,6 +1,6 @@
 # Rig monitor (not a bot)
 
-Plain Python, no LLM. One pass = collect → check → alert only on **new, escalated or cleared** problems.
+Plain checks in Rust, no LLM. One pass = collect → check → alert only on **new, escalated or cleared** problems.
 
 ```mermaid
 flowchart LR
@@ -26,13 +26,16 @@ flowchart LR
 ## Run
 
 ```bash
+cargo install --path rig/monitor --locked                  # once: puts kyber-monitor in ~/.cargo/bin
 cp rig/monitor/config.example.toml rig/monitor/config.toml   # edit thresholds, pins, mounts
-python3 rig/monitor/kyber_monitor.py --once --dry-run        # print only
-python3 rig/monitor/kyber_monitor.py --once                  # exit 0 ok / 1 warn / 2 crit
-# every minute via cron:
-# * * * * * cd ~/kyber && python3 rig/monitor/kyber_monitor.py --once >/dev/null
-python3 -m unittest discover -s rig/monitor/tests            # tests (stdlib only)
+kyber-monitor --once --dry-run                             # print only
+kyber-monitor --once                                       # exit 0 ok / 1 warn / 2 crit
+# every minute via cron (cron's PATH lacks ~/.cargo/bin, hence the full path):
+# * * * * * cd ~/kyber && ~/.cargo/bin/kyber-monitor --once >/dev/null
+cargo test --manifest-path rig/monitor/Cargo.toml            # tests
 ```
+
+Without `--config` it reads `rig/monitor/config.toml` in the checkout it was installed from.
 
 Matrix delivery: set `alerts.command` in `config.toml` to the commented line (needs [step 2](../../gateway/README.md)).
 

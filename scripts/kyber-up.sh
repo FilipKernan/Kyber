@@ -46,12 +46,13 @@ need_desktop_tools() {
   say "Checking tools"
   have python3 || die "python3 not found"
   have curl || die "curl not found"
+  have cargo || die "cargo not found: install Rust from https://rustup.rs, then re-run"
   if ! server_up; then
     have "$LLAMA_SERVER" || die "llama-server not found. Install llama.cpp (a release build from
          https://github.com/ggml-org/llama.cpp/releases, or build with -DGGML_CUDA=ON),
          or point LLAMA_SERVER at the binary, then re-run."
   fi
-  ok "python3, curl, llama-server"
+  ok "python3, curl, cargo, llama-server"
   if ! have hermes; then
     warn "Hermes isn't installed. Official installer:"
     echo "        curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
@@ -93,7 +94,9 @@ start_model() {
 
 preflight() {
   say "Preflight (context window + 5 tool calls)"
-  PREFLIGHT_OUT="$(python3 "$ROOT/hermes/check_endpoint.py" --base-url "$BASE_URL" --model "$KYBER_ALIAS" || true)"
+  # First run compiles the checker (about a minute).
+  PREFLIGHT_OUT="$(cargo run -q --release --locked --manifest-path "$ROOT/hermes/check-endpoint/Cargo.toml" -- \
+    --base-url "$BASE_URL" --model "$KYBER_ALIAS" || true)"
   sed 's/^/   /' <<<"$PREFLIGHT_OUT"
   TOOL_HITS="$(echo "$PREFLIGHT_OUT" | sed -n 's/.*structured tool calls \([0-9]*\/[0-9]*\).*/\1/p')"
   grep -q "Ready for Hermes." <<<"$PREFLIGHT_OUT" || die "Endpoint not ready; fix the FAIL lines above."

@@ -3,7 +3,7 @@
 # Leaves your default ~/.hermes agent untouched.
 #
 # Usage:  ./setup-profile.sh [model-id] [base-url]
-#   model-id  the id the server reports at /v1/models (run python3 check_endpoint.py to see it)
+#   model-id  the id the server reports at /v1/models (run kyber-check-endpoint to see it)
 #   base-url  default http://127.0.0.1:8080/v1
 set -euo pipefail
 
