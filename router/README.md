@@ -47,6 +47,7 @@ $R export                           # ~/kyber/routing/export/{train,eval}.jsonl
 
 ## Later, not built
 - The fine-tune itself: base model and method wait until `stats` says ready and `eval` shows where the baseline misses.
+- Training recipe: look at [SWE-Decision](https://swedecision.com/) first. Its routing data picks between LLMs, not bots, so it's no direct fit for Laya, but its soft-label recipe and checkpoints may help with the heavy flag. Plan and verdict: [`docs/decision-models.md`](../docs/decision-models.md).
 - Putting the router in front of the bots (a front-door account that forwards to the picked bot), and the `laya` server in `mcp/tools.toml` that Archivist uses.
 
 ## Tests
