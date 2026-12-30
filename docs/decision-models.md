@@ -72,6 +72,39 @@ Effort: S = a day or less, M = a few days, L = a week or more. Payoff is my esti
 - **#5, stop rule:** coding agents often have a correct patch long before they stop. In [Termination Lag](https://arxiv.org/html/2611.14960), the first edit already passes in 38–82% of solved runs, and 35–60% of steps come after the first correct patch. Later edits break a correct patch in 1–8% of runs. A test-after-edit rule captures most of this with no model.
 - **#8, monitor:** [FailFast](https://arxiv.org/pdf/2608.03222) (a Qwen3-0.6B LoRA monitor) saved 14.6–20.4% of tokens at a 5% false-positive rate on SWE-bench Verified. But the [continue-or-restart study](https://arxiv.org/html/2610.35971v1) found early prefixes barely tell attempts on the same task apart (AUC ≈ 0.50), and plain continuation won in 216 of 224 settings. Park it until #5 and #4 have data.
 
+## Possible improvements (not in the plan yet)
+
+These are options to try once the basics exist. Neither is committed; keep each only if it beats the simpler version in `kyber-route eval`.
+
+### A. Laya in SWE-Decision's format
+
+Reframe bot routing to fit SWE-Decision's "state + options, each with a track record" input.
+
+| Field | SWE-Decision | Kyber version |
+|---|---|---|
+| State | The question | Filip's new message |
+| Option | A candidate LLM | A bot: its description from `bots.toml` |
+| Option's record | Its right/wrong answers on other questions | A few past messages Filip sent that bot (from `decisions.jsonl`) |
+| Target | Which candidate is best | Which bot Filip meant (soft target, as above) |
+
+- **Start from:** `SWE-Decision-Routing-Soft-CE`, then fine-tune its head on Kyber's labels.
+- **Gain:** a bot's record is part of the input, so adding a bot or editing its description needs no retraining. The pretrained head may need fewer labels than one trained from zero.
+- **Catch:** "record" means correctness in their data but "messages that went here" in ours, so expect little zero-shot transfer. The frozen Qwen3-8B encoder needs a V100 or the EPYC.
+- **Test:** compare three routers in `kyber-route eval`: the prompt baseline, a head trained from zero, and this one.
+- **Effort:** M (a converter from the routing log to their format, cached embeddings, the comparison).
+
+### B. Warm-start the heavy-model choice on curated rows
+
+Use the 3.5M routing rows only for the heavy call (#2), where their label is the right kind ("which model does better"). They can't train bot routing: no row says which job a request belongs to, and pruning only removes rows, so it can't add that label.
+
+1. **Curate** (once the dataset is public): keep 2-candidate rows where one candidate is clearly stronger, and the hardest benchmarks.
+2. **Pretrain** the heavy-call head on those rows. It learns to compare records and give calibrated odds; model names don't matter because each record is in the row.
+3. **Fine-tune** on Kyber's own outcomes: the task, each roster slot's record from the decisions log, and whether the daily driver passed.
+4. **Keep it** only if it beats the same head trained on Kyber's outcomes alone.
+
+- **Catch:** right/wrong on one multiple-choice question is a weaker signal than a multi-step coding task with tool calls, and the candidates are leaderboard models, not the roster.
+- **Effort:** M, after #1 and #2 exist and the dataset is public.
+
 ## Runs where
 
 | Piece | Rig | Desktop (8 GB GPU) |
