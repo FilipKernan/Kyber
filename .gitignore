@@ -5,3 +5,5 @@ __pycache__/
 *.pyc
 # Synapse data (keys, DB, media) stays on the host
 gateway/data/
+# Claude Code personal settings
+.claude/settings.local.json
