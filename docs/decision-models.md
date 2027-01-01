@@ -42,7 +42,7 @@ Source: [swedecision.com](https://swedecision.com/) and the Hugging Face model c
 3. **Coding checkpoint:** try it zero-shot as a pre-test pass/fail score on Pi output. Eval only until it beats a base rate on Kyber's own runs.
 
 **Where Kyber's soft targets come from** (Filip labels one bot per message, so labels are hard by default):
-- Sample the baseline router k times (say k = 8) at temperature 1 and use the vote shares as the target, with Filip's label as `gold_label`.
+- Put the weight on Filip's label (`gold_label`). The baseline router's votes (sample it k times, say k = 8, at temperature 1) measure how sure the baseline is, not whether it's right: a head trained to match them learns its mistakes too. Use them only to spread a little weight on messages where Filip says the runner-up would also do.
 - Let Filip mark "either bot is fine" when labelling, which spreads the target over those bots.
 - For the heavy call: overnight, run a few logged tasks on both slots and score them; the score gap becomes the target.
 
@@ -56,7 +56,7 @@ Effort: S = a day or less, M = a few days, L = a week or more. Payoff is my esti
 | 2 | **Heavy-model escalation** | Preload or escalate to Flash-Next / DeepSeek when p(heavy needed) > τ | M | High: the two heavy slots fight over the same page cache, so a wrong preload costs minutes | #1, ~100 tasks with outcomes |
 | 3 | **Laya with a confidence gate** | Picks the bot; when max p < τ it asks Filip "which bot?" and logs his answer | M | High: fewer misroutes, and each question is a new label | `kyber-route stats` says ready |
 | 4 | **Pre-test pass/fail triage** | Scores a Pi patch before tests and sim runs; orders runs, flags likely fails | M | Medium, transfer unproven | #1; SWE-Decision programming checkpoint |
-| 5 | **"Tests pass, stop" rule for Pi** | Run the quiz-gate tests after each edit; stop when they pass | S | Medium: a rule, not a model | Pi runner hook |
+| 5 | **"Tests pass, stop" rule for Pi** | Run the stage 03 tests (the gate into the quiz stage) after each edit; stop when they pass | S | Medium: a rule, not a model | Pi runner hook |
 | 6 | **Overnight packing** | Predicts runtime and success per slot to fill the night | M | Medium | #1 plus a few weeks of runs |
 | 7 | **Archivist keep / summarize / archive** | The spec's own "decision model" | S once #3 exists | Low–medium | Filip's approvals as labels |
 | 8 | **Learned stop/restart monitor** | Kills a Pi run predicted to fail | L | Low: evidence is mixed (below) | Many Pi runs |
