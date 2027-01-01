@@ -15,6 +15,18 @@ Which model fills which job on the rig. This matches the roster in the rig plan 
 | **Router** | Laya: picks a bot and predicts heavy-model need | Fine-tune once the routing log is big enough (step 7) | – | – | Small; CPU or spare GPU |
 | **Desktop test** (step 1) | Prove the Hermes plumbing before the rig | Any small tool-calling model that fits 8 GB VRAM + 16 GB RAM | ≥ Q4 | llama.cpp | Current desktop; Qwen 4 is too big for it |
 
+## Possibility: LastKV-Qwen4
+
+[ZefanCai/LastKV-Qwen4-Preview](https://huggingface.co/ZefanCai/LastKV-Qwen4-Preview), checked Jan 1, 2027. A possible daily-driver model, not picked.
+
+- **What it is:** a retrofit of Qwen4-35B-A3B where its 10 global attention (QSA) layers share one KV cache. The card reports 20 → 2 KiB per token in BF16, up to 1M context.
+- **License:** Apache-2.0.
+- **Files:** 114 GB of BF16 safetensors. The repo has no GGUF or other quantized build.
+- **Quality (author's numbers, against the full-cache base):** SWE-bench-Pro 62.75% vs 64.71%; RULER 99.4–99.8% retained.
+- **Engine:** the card only gives its own vLLM overlay (`lastkv-patch-vllm`). It doesn't mention sFNX, Strata or llama.cpp.
+- **V100 (sm_70):** unknown. The card doesn't mention it, and its serving numbers are on an H100. Whether the overlay works on a V100 vLLM fork such as 1Cat-vLLM is also unknown.
+- **Before it could take the slot:** it has to run on V100, at Q4 or better, fit in 64 GB, and pass the Hermes tool-call suite.
+
 ## Overnight DeepSeek: Q4 with NVMe paging (your pick, Dec 18)
 
 - **Why it doesn't fit in RAM:** UD-Q4_K_XL is 507 GB: the 209 GB Engram table plus 298 GB of other weights. My estimate: with Flash-Next unloaded, the OS and the daily driver's table, roughly 80 GB of the other weights stay on NVMe, plus most of the Engram table.
