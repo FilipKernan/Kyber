@@ -35,7 +35,8 @@ flowchart LR
 # 1. Homeserver + tailnet HTTPS (needs docker compose and tailscale with HTTPS certs on)
 gateway/setup-homeserver.sh
 
-# 2. Accounts (asks for your own password once) and rooms
+# 2. Accounts (asks for your own password once) and rooms. `rooms` joins every bot to #kyber with the
+#    bot's own token (Hermes ignores invites from anyone but you); rerun it to repair a missing one.
 python3 gateway/kyber_matrix.py accounts
 python3 gateway/kyber_matrix.py rooms
 python3 gateway/kyber_matrix.py status
