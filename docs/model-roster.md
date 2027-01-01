@@ -1,48 +1,34 @@
 # Model roster
 
-Which model fills which job on the rig. This matches the roster in the rig plan (Dec 15, 2026); log real runs in [`model-log.md`](model-log.md).
+Which model fills which job on the rig. This matches the roster in the [rig plan](spec/kyber-rig-plan.md) (Dec 27, 2026), which has the numbers, gates and sources; log real runs in [`model-log.md`](model-log.md).
 
-**Rig:** EPYC, 256 GB RAM, 2× V100 SXM2 32 GB, striped NVMe, as in the [rig plan](spec/kyber-rig-plan.md). Nothing below has been run yet.
+**Rig:** EPYC, 256 GB RAM, 2× V100 SXM2 32 GB, striped NVMe. Not bought yet, so no rig slot has been run.
 
-**Rules for every slot:** each slot tracks a model family and takes its newest open release. Q4 floor for all weights; Q8_0 for Engram and n-gram tables. Engines stay within CUDA 12.6 to 12.9, because CUDA 13 dropped Volta.
+**Rules for every slot:** each slot tracks a model family and takes its newest open release. Q4 floor for all weights, except DeepSeek V4.x Flash, where Unsloth Dynamic Q1/Q2 are allowed; Q8_0 for Engram and n-gram tables. Engines stay within CUDA 12.6 to 12.9, because CUDA 13 dropped Volta.
 
-| Slot | Job | Model | Quant | Engine | Where it runs |
+| Slot | Job | Model | Quant | Engine | Fallback |
 |---|---|---|---|---|---|
-| **Daily driver** (always on) | Default model for every Hermes bot and Pi: tool calls, ≥ 64K context, quick replies | **Qwen4-35B-A3B** (re-check when Qwen4-27B is open) | Q4_K_M, Q8_0 n-gram table | llama.cpp with built-in MTP | V100 #2, resident (~23 GB on the card); n-gram table in RAM or NVMe |
-| **Interactive heavy** (on demand) | Deep tasks the router flags; preloaded while you give feedback | **Qwen3.8-Flash-Next** (until Qwen4-Flash is open) | UD-Q4_K_XL (115 GB) | Lapilli | V100 #1 plus the pack resident in RAM |
-| **Overnight heavy** | Long overnight-queue jobs where speed matters less | **DeepSeek-V4.1-Flash-1214** | UD-Q4_K_XL, Q8_0 Engram table | llama.cpp (Unsloth build, `--ple`) | Engram table (209 GB) and the overflow of the other 298 GB paged from NVMe; replaces GLM-5.3 on Strata |
-| **Edit prediction** | Zed's edit predictions | Latest Zeta | ≥ Q4 | llama.cpp | Small; spare capacity |
-| **Router** | Laya: picks a bot and predicts heavy-model need | Fine-tune once the routing log is big enough (step 7) | – | – | Small; CPU or spare GPU |
-| **Desktop test** (step 1) | Prove the Hermes plumbing before the rig | Any small tool-calling model that fits 8 GB VRAM + 16 GB RAM | ≥ Q4 | llama.cpp | Current desktop; Qwen 4 is too big for it |
+| **Daily driver** (default) | Every Hermes bot and Pi | **Qwen4-35B-A3B** (re-check when Qwen4-27B opens) | Baseline UD-Q4_K_XL, target Q8_0 | **sFNX, both V100s** | Strata, then llama.cpp + MTP |
+| **Interactive heavy** (on demand) | Hard terminal-style tasks the router flags; preloaded while you give feedback | **Qwen3.8-Flash-Next** (until Qwen4-Flash opens) | UD-Q4_K_XL | **sFNX, both V100s** | Strata or Lapilli |
+| **Overnight heavy** | Queued research prompts | **DeepSeek-V4.1-Flash-1214** | UD-Q2_K_XL + Q8_0 Engram table (`--ple`) | llama.cpp (Unsloth build), `--parallel 4` | Strata |
+| **Edit prediction** | Zed's edit predictions | Latest Zeta | ≥ Q4 | llama.cpp | — |
+| **Router** | Laya: picks a bot and predicts heavy-model need | Fine-tune once the routing log is big enough (step 7) | – | Small; CPU or spare GPU | – |
+| **Desktop test** (before the rig) | Prove the Hermes plumbing | Ornith 1.0 9B, the [`kyber-up.sh`](../scripts/kyber-up.sh) default (Inkling 2 Mini with `KYBER_MODEL=inkling`) | UD-IQ3_XXS (your pick, below the floor) | llama.cpp | – |
 
-## Overnight DeepSeek: Q4 with NVMe paging (your pick, Dec 18)
+## One model at a time
 
-- **Why it doesn't fit in RAM:** UD-Q4_K_XL is 507 GB: the 209 GB Engram table plus 298 GB of other weights. My estimate: with Flash-Next unloaded, the OS and the daily driver's table, roughly 80 GB of the other weights stay on NVMe, plus most of the Engram table.
-- **How it runs:** llama.cpp memory-maps both files, so the page cache keeps the hottest experts in RAM and the rest read from NVMe as tokens need them. Leave `--mlock` off. Unsloth puts the working set at about 128 GB of RAM plus VRAM.
-- **What decides its speed:** NVMe read bandwidth, so stripe the drives and give each its own EPYC root port. Decode reads about 9 GB of active weights per token at Q4. Speed is unmeasured; measure tok/s and the page-in rate (`vmstat 1`, `iostat -x 1`) on the first overnight run.
-- **When Flash-Next is loaded:** its 115 GB pack competes for the same page cache. Run the overnight queue with the interactive heavy slot unloaded, and let the router preload Flash-Next only during the day.
-- **Check the table at load:** the GGUF metadata must show Q8_0 for `per_layer_token_embd.weight`. If you swap the main weights, load the Q8_0 table with `--ple` (llama.cpp b12233 or newer).
-- **3-bit was the other option:** UD-IQ3_XXS fits in RAM, but it breaks the Q4 floor. It's not used.
+sFNX uses both cards for one model, so the daily driver and Flash-Next can't be loaded together. The router switches between three modes (Daily, Heavy, Overnight); see [rig plan section 4](spec/kyber-rig-plan.md#4-running-it-modes-and-agents). A round trip to Flash-Next and back takes about 3.5 minutes.
 
 ## Why Qwen 4 is the daily driver
 
-- **Fast and small to keep loaded:** about 3B parameters active per token, and its weights fit on one V100 at Q4. That leaves the other card and nearly all the RAM for the heavy slots.
+- **Fast:** about 3B parameters active per token. All experts stay in VRAM on two V100s at every quant.
 - **Built for agents:** native tool calls through its chat template, 1M context, and its authors ran it with the Pi coding agent. Apache-2.0.
-- **Cheap long context:** it mixes Gated DeltaNet layers with sparse attention, so the KV cache stays small. My estimate, not measured: 64K of context should fit beside the weights on one card, more with a quantized cache.
+- **Cheap long context:** it mixes Gated DeltaNet layers with sparse attention, so the KV cache stays small (~20 KB per token).
 - **Not a heavy slot:** a 35B model with 3B active won't match Flash-Next or DeepSeek on deep reasoning, which is what those slots are for.
-
-## Setup notes
-
-- **Serve:** `llama-server -hf ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M --jinja -ngl 99 -ot "per_layer_token_embd.weight=CPU" --load-mode mmap -c 65536`, pinned to one card with `CUDA_VISIBLE_DEVICES=0`. Check it with `kyber-check-endpoint` first.
-- **Sampling (thinking on):** temp 1.0, top_p 0.95, top_k 20, min_p 0.
-- **8-bit n-gram table:** the ggml-org file embeds its table below 8-bit (check the GGUF metadata). Unsloth ships the table as a separate file; use a Q8_0 table, requantizing it ourselves (~22 GB) if none is published, and load it with `--ple`.
-- **8-bit weights:** Q8_0 (~40 GB of weights) needs both V100s, so use it only while the interactive heavy slot is idle.
-- **Build:** llama.cpp with CUDA 12 (it builds for V100 by default). Mainline names the architecture `qwen4exp`.
 
 ## Open points
 
-- Whether Qwen 4's tool calls parse cleanly in llama-server. `kyber-check-endpoint` settles it.
-- Whether the Qwen 4 and DeepSeek-V4.1 kernels run on V100. No report found either way.
-- Whether the daily driver and Flash-Next can each keep one V100: Lapilli's published runs use both cards. If it needs both, the daily driver drops to RAM or unloads while Flash-Next runs.
-- How fast DeepSeek decodes with part of its weights paged from NVMe.
-- Whether Hermes, Pi and forge handle DeepSeek-1214's parallel tool calls (several calls in one turn).
+- Whether direct card-to-card copies work on our SXM2 adapters. sFNX depends on it.
+- Whether sFNX accepts a Q8_0 n-gram table with Flash-Next Q4 weights.
+- How fast DeepSeek UD-Q2_K_XL decodes on two V100s with NVMe.
+- Whether Zeta fits beside Qwen4 without slowing it.

@@ -107,7 +107,7 @@ Both models carry a big n-gram lookup table beside the normal weights (`per_laye
 - **Avoid MXFP8 tables:** mainline llama.cpp b12818+ refuses them, and b12233 to b12817 load them but give wrong output with no error. Use Q8_0, or BF16 (393.2 GB) for lossless.
 - **Qwen 4:** ggml-org says its ~20B table is IQ4_NL in both Q4_K_M and Q8_0 (another line on the same page says Q8_0, so check the GGUF metadata). Nobody publishes a separate Q8_0 table yet, so an 8-bit table there means requantizing it ourselves (~21 GB). In mainline, `--ple` is an alias of `--shard` and loads any extra GGUF file, so it isn't tied to one model.
 
-Picks (see the [model roster](model-roster.md)): Qwen4-35B-A3B Q4_K_M as the daily driver; DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL with the Q8_0 table for overnight jobs, paging from NVMe. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
+Current picks are in the [model roster](model-roster.md), updated Dec 27; the table above is the Dec 15 reading, and its fit notes predate sFNX. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
 
 Sources: [Qwen 4 blog](https://huggingface.co/blog/qwen4), [ggml-org Qwen4 GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), [Unsloth Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [Unsloth DeepSeek-V4.1-Flash guide](https://unsloth.ai/docs/models/deepseek-v4.1-flash), [Unsloth Engram table README](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md).
 

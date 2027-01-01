@@ -64,7 +64,7 @@ Models: Hermes and Pi both point at the rig's local OpenAI-compatible endpoint. 
 | Reporter | Makes the visual report for each commit: trajectory overlays, metric cards, before/after plots | After each commit | Repo (read-only), plotting | Read-only on code |
 
 ## Not bots
-- **Rig monitoring:** a plain Python script (GPU temps, VRAM, disk, model preload, pinned driver/CUDA versions) that pushes alerts through the Matrix gateway. No LLM needed.
+- **Rig monitoring:** a plain program (Rust, [`rig/monitor/`](../../rig/monitor/)) (GPU temps, VRAM, disk, model preload, pinned driver/CUDA versions) that pushes alerts through the Matrix gateway. No LLM needed.
 - **Gap Finder:** parked. Interesting, but unlikely to work reliably for now.
 
 ## Stage-folder convention (ICM)

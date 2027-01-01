@@ -73,13 +73,13 @@ Shell commands can still write files, so the runner sets the worktree's `core.ho
 
 ## Tools (MCP)
 
-Pi has built-in MCP. Copy `mcp.example.json` to `~/.pi/agent/mcp.json` and put the gateway key in `KYBER_MCP_KEY`. Keep it user-level: project `.pi/mcp.json` only loads after you trust the project. After PR #3 merges, add a `[bots.pi]` entry to `mcp/tools.toml` (papers read tools, `list_tasks`, `show_task`) and set `servers.tasks` to `ready` with `url = "http://127.0.0.1:8941/mcp"`, then re-render. Start the task server with `kyber-tasks-mcp --http 8941`.
+Pi has built-in MCP. Copy `mcp.example.json` to `~/.pi/agent/mcp.json` and put the gateway key in `KYBER_MCP_KEY`. Keep it user-level: project `.pi/mcp.json` only loads after you trust the project. To connect it, add a `[bots.pi]` entry to `mcp/tools.toml` (papers read tools, `list_tasks`, `show_task`) and set `servers.tasks` to `ready` with `url = "http://127.0.0.1:8941/mcp"`, then re-render. Start the task server with `kyber-tasks-mcp --http 8941`.
 
 ## Tests
 
 ```bash
 cargo test --manifest-path pi/runner/Cargo.toml   # runner, zones, hook, MCP: a task through all five stages
-node --test pi/tests/zone-core.test.ts             # gate rules (Node 22.18+), same cases as the Rust
+node --test pi/tests/*.test.ts                   # gate rules (Node 22.18+), same cases as the Rust
 ```
 
 ## Defaults I picked (change freely)

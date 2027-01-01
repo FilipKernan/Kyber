@@ -28,26 +28,41 @@ Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kybe
 
 ## Build order
 
+As of Jan 1, 2027. "Working" means it has run on real hardware (`htpc`, a GTX 1060 6 GB desktop). "Built" means the code and its tests are on `main`, but it hasn't run for real.
+
 | Step | What | Folder | Status |
 |---|---|---|---|
-| 1 | Hermes on the desktop → small local model | [`hermes/`](hermes/) | **Ready for you to run** |
-| 2 | Matrix + Tailscale gateway | [`gateway/`](gateway/) | Not started; chat app decided: Matrix |
-| 3 | MCP gateway + Playwright + SurfSense | [`mcp/`](mcp/) | Waiting on [choice 3](docs/open-choices.md#3-mcp-gateway-metamcp-vs-docker-mcp-gateway) |
-| 4 | Docker backend per bot | [`bots/`](bots/) | Not started |
-| 5 | Bots + cron | [`bots/`](bots/) | Not started |
-| 6 | Task board + Pi worktree runner + Pi MCP extension | [`pi/`](pi/) | ICM templates done; runner not started |
-| 7 | Fine-tune Laya router | [`router/`](router/) | After routing logs exist |
-| — | Rig monitor (not a bot) | [`rig/monitor/`](rig/monitor/) | Skeleton + tests; alerts to stdout until step 2 |
+| 1 | Hermes → small local model | [`hermes/`](hermes/) | **Partly working:** Ornith 9B serves and `@lab` answers. Endpoint check, smoke tests and 10-turn chat not confirmed |
+| 2 | Matrix + Tailscale gateway | [`gateway/`](gateway/) | **Working:** `@lab` answers in `#kyber`. Outside-the-tailnet, other-account and alert checks still open |
+| 3 | MCP gateway + Playwright + SurfSense | [`mcp/`](mcp/) | Built, not run. Gateway [choice 3](docs/open-choices.md#3-mcp-gateway-metamcp-vs-docker-mcp-gateway) open |
+| 4 | Docker backend per bot | [`bots/sandbox/`](bots/sandbox/) | Built, not run |
+| 5 | Bots + cron | [`bots/`](bots/) | Built, not run. Cron jobs start paused |
+| 6 | Task board + Pi worktree runner + Pi extension | [`pi/`](pi/) | Built, no real task run. Pi runs on the host |
+| 7 | Fine-tune Laya router | [`router/`](router/) | Routing log built, not run. No fine-tune yet |
+| — | Rig monitor (not a bot) | [`rig/monitor/`](rig/monitor/) | Built, not run |
 
 ## Layout
 
 ```
-docs/        spec, open choices, model log
+docs/        spec, open choices, model roster and log, decision-models plan
+scripts/     kyber-up.sh (steps 1 and 2), check_docs.py
 hermes/      step 1: serve a model, preflight it, create the kyber-lab Hermes agent
-pi/          ICM stage-folder template, zones example, Pi models.json example
-rig/monitor/ GPU/HBM/ECC/PCIe/disk/pin/model checks, alert de-dup, tests
-gateway/ mcp/ bots/ router/   later steps (READMEs only)
+gateway/     step 2: Synapse, accounts, rooms
+mcp/         step 3: gateway config renderer and the paper store server
+bots/        steps 4–5: sandboxes, personas, bot setup
+pi/          step 6: task runner, zone gate, ICM stage template
+router/      step 7: routing log and baseline router
+rig/monitor/ GPU/HBM/ECC/PCIe/disk/pin/model checks, alert de-dup
 ```
+
+## Checking the docs
+
+```bash
+python3 scripts/check_docs.py                  # links, documented commands, status table, roster vs rig plan
+python3 scripts/check_docs.py --plan FILE      # also compare the repo's rig plan with a newer copy
+```
+
+CI runs the first one through `scripts/tests/`. It can't tell whether a sentence is true, whether anything ran on real hardware, or whether a newer plan exists outside the repo.
 
 ## Boundaries (from the spec)
 - Bots never edit Own-zone code; all code goes through Pi and the zone gate.
