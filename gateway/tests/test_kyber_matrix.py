@@ -55,6 +55,10 @@ class FakeSynapse(BaseHTTPRequestHandler):
             return self._json(200, {"user_id": uid, "access_token": "tok_" + b["username"],
                                     "device_id": "D1"})
         if self.path == "/_matrix/client/v3/createRoom":
+            # Real Synapse (room version 12) gives the creator power itself and rejects a listed one.
+            creator = "@" + self.headers["Authorization"].removeprefix("Bearer tok_") + ":kyber.test"
+            if b.get("room_version") != "12" or creator in b["power_level_content_override"]["users"]:
+                return self._json(400, {"errcode": "M_UNKNOWN", "error": "Creator must not appear in content.users"})
             self.rooms.append(b)
             return self._json(200, {"room_id": f"!r{len(self.rooms)}:kyber.test"})
         self._json(404, {})

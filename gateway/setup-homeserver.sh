@@ -8,16 +8,45 @@ cd "$(dirname "$0")"
 FQDN="${KYBER_MATRIX_FQDN:-$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')}"
 echo "Matrix server name: $FQDN"
 
-if [[ ! -f data/homeserver.yaml ]]; then
-  mkdir -p data
-  docker run --rm -v "$PWD/data:/data" \
-    -e SYNAPSE_SERVER_NAME="$FQDN" -e SYNAPSE_REPORT_STATS=no \
-    matrixdotorg/synapse:latest generate
-  # Private server: no federation with any other homeserver.
-  printf '\n# kyber: private, tailnet-only server\nfederation_domain_whitelist: []\n' >> data/homeserver.yaml
+# Synapse runs as you, so you can edit its config and read its keys. compose.yaml reads .env.
+uid="$(id -u)"
+gid="$(id -g)"
+printf 'KYBER_UID=%s\nKYBER_GID=%s\n' "$uid" "$gid" >.env
+mkdir -p data
+# Earlier versions of this script left data/ owned by the image's own user (991). Give it back.
+if [[ -n "$(find data ! -user "$uid" -print -quit 2>/dev/null)" ]]; then
+  docker run --rm -v "$PWD/data:/data" --entrypoint chown matrixdotorg/synapse:latest -R "$uid:$gid" /data
 fi
 
-docker compose up -d
+if [[ ! -f data/homeserver.yaml ]]; then
+  docker run --rm -v "$PWD/data:/data" -e "UID=$uid" -e "GID=$gid" \
+    -e SYNAPSE_SERVER_NAME="$FQDN" -e SYNAPSE_REPORT_STATS=no \
+    matrixdotorg/synapse:latest generate
+fi
+
+# Checked on every run: a run that died after `generate` leaves the file without it.
+up=(compose up -d)
+if ! grep -q '^federation_domain_whitelist' data/homeserver.yaml; then
+  # Private server: no federation with any other homeserver.
+  printf '\n# kyber: private, tailnet-only server\nfederation_domain_whitelist: []\n' >>data/homeserver.yaml
+  up+=(--force-recreate) # so a server that is already running reads it
+fi
+if ! grep -q '^rc_invites:' data/homeserver.yaml; then
+  # `rooms` invites every bot into #kyber in one call; the default limit is 10.
+  cat >>data/homeserver.yaml <<'YAML'
+
+rc_invites:
+  per_room:
+    per_second: 1
+    burst_count: 100
+  per_issuer:
+    per_second: 1
+    burst_count: 100
+YAML
+  up=(compose up -d --force-recreate)
+fi
+
+docker "${up[@]}"
 for _ in $(seq 30); do
   curl -fsS http://127.0.0.1:8008/health >/dev/null 2>&1 && break
   sleep 1

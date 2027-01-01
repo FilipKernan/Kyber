@@ -170,7 +170,9 @@ def cmd_rooms(_args) -> None:
         invite = [filip] + (bots if key == "kyber" else [])
         res = api("POST", "/_matrix/client/v3/createRoom", {
             "name": title, "preset": "private_chat", "invite": invite,
-            "power_level_content_override": {"users": {owner["user_id"]: 100, filip: 100}},
+            # In room version 12 the creator (monitor) has full power and may not be listed.
+            "room_version": "12",
+            "power_level_content_override": {"users": {filip: 100}},
         }, token=owner["access_token"])
         rooms[key] = res["room_id"]
         print(f"  {key}: created {res['room_id']} (accept the invite in Element)")
