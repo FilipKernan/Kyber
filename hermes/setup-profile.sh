@@ -13,7 +13,8 @@ BASE_URL="${2:-http://127.0.0.1:8080/v1}"
 
 command -v hermes >/dev/null || { echo "hermes not found: install it first (see hermes/README.md)"; exit 1; }
 
-if ! hermes profile list 2>/dev/null | grep -qw "$PROFILE"; then
+# Not a pipe: under pipefail, grep -q can exit first and make the list command fail.
+if ! grep -qw "$PROFILE" <<<"$(hermes profile list 2>/dev/null)"; then
   hermes profile create "$PROFILE" --description "Kyber step 1: plumbing test against a local model"
 fi
 
