@@ -10,7 +10,9 @@
 # It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
 #
 # Defaults you can override (env vars):
-#   KYBER_MODEL     ornith, inkling, Hugging Face repo:quant or .gguf  (ornith)
+#   KYBER_MODEL     ornith, inkling, hf://owner/repo/file.gguf,      (ornith)
+#                   a local .gguf path, or repo:quant (needs llama.cpp with HTTPS)
+#   KYBER_MODELS    folder that `hf download` saves models to         (~/models)
 #   KYBER_ALIAS     model id Hermes sees                (ornith-1.0-9b or inkling-2-mini)
 #   KYBER_PORT      llama-server port                                 (8080)
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
@@ -19,10 +21,11 @@
 #   KYBER_DSPARK    1 = speculative decoding with Inkling 2 Mini's    (off)
 #                   DSpark drafter (0.5 GB more); only for that model
 #
-# ornith  = unsloth/Ornith-1.0-9B-GGUF:UD-Q4_K_XL, a 6 GB file. llama.cpp puts as
-#           many layers on the GPU as fit and keeps the rest in system RAM.
-# inkling = KYBER_MODEL=inkling: unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL, a 13.6 GB file,
+# ornith  = unsloth/Ornith-1.0-9B-GGUF, Ornith-1.0-9B-UD-IQ3_XXS.gguf, a 4.2 GB file.
+#           llama.cpp puts as many layers on the GPU as fit, the rest in system RAM.
+# inkling = KYBER_MODEL=inkling: Inkling-2-Mini-UD-Q3_K_XL.gguf, a 13.6 GB file,
 #           about 14 GB of RAM + VRAM, llama.cpp b12774 (v1.1.0) or newer.
+# Both are fetched with `hf download`, so llama.cpp doesn't need HTTPS support.
 # A model with "Inkling" in its name gets Inkling's server settings; any other gets Ornith's.
 set -euo pipefail
 
@@ -32,12 +35,13 @@ mkdir -p "$STATE"
 
 KYBER_MODEL="${KYBER_MODEL:-ornith}"
 case "$KYBER_MODEL" in
-  ornith) KYBER_MODEL="unsloth/Ornith-1.0-9B-GGUF:UD-Q4_K_XL" ;;
-  inkling) KYBER_MODEL="unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL" ;;
+  ornith) KYBER_MODEL="hf://unsloth/Ornith-1.0-9B-GGUF/Ornith-1.0-9B-UD-IQ3_XXS.gguf" ;;
+  inkling) KYBER_MODEL="hf://unsloth/Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q3_K_XL.gguf" ;;
 esac
+KYBER_MODELS="${KYBER_MODELS:-$HOME/models}"
 # Server settings per model. -c >= 64K, -np 1 and --jinja (tool calls) are shared, below.
 if [[ "${KYBER_MODEL,,}" == *inkling* ]]; then
-  FAMILY=inkling DEFAULT_ALIAS=inkling-2-mini SIZE="~14 GB" SETTINGS="thinking off"
+  FAMILY=inkling DEFAULT_ALIAS=inkling-2-mini SIZE="13.6 GB" SETTINGS="thinking off"
   # Thinking off and Unsloth's sampling. For a small card: --cpu-moe keeps the experts in
   # system RAM, and --no-op-offload stops llama.cpp from putting a ~7 GB buffer on the
   # card for them (llama.cpp #32910).
@@ -45,7 +49,7 @@ if [[ "${KYBER_MODEL,,}" == *inkling* ]]; then
     -ngl 99 --cpu-moe --no-op-offload
     --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0)
 else
-  FAMILY=ornith DEFAULT_ALIAS=ornith-1.0-9b SIZE="~6 GB" SETTINGS="q8_0 K/V cache"
+  FAMILY=ornith DEFAULT_ALIAS=ornith-1.0-9b SIZE="4.2 GB" SETTINGS="q8_0 K/V cache"
   # No -ngl: llama.cpp fits the layers to the card. The 8-bit K/V cache leaves room for
   # more of them at 64K. Sampling is the model card's; thinking stays at its default (on).
   MODEL_FLAGS=(-ctk q8_0 -ctv q8_0 --temp 0.6 --top-p 0.95 --top-k 20)
@@ -125,6 +129,20 @@ fetch_drafter() {
   mv "$STATE/$DRAFTER.part" "$STATE/$DRAFTER"
 }
 
+# Sets MODEL_PATH for an hf://owner/repo/file.gguf model, downloading it if it isn't there.
+# hf does the download, since llama.cpp built without OpenSSL can't.
+fetch_model() {
+  local rest="${KYBER_MODEL#hf://}" owner name file
+  IFS=/ read -r owner name file <<<"$rest"
+  MODEL_PATH="$KYBER_MODELS/$file"
+  [[ -f "$MODEL_PATH" ]] && return 0
+  have hf || die "hf not found, and it's needed to download the model. Install it with:
+         pipx install huggingface_hub      (or: pip install -U huggingface_hub)
+         then re-run. pipx itself: sudo apt install pipx && pipx ensurepath"
+  echo "   downloading $file ($SIZE) to $KYBER_MODELS"
+  hf download "$owner/$name" "$file" --local-dir "$KYBER_MODELS" || die "couldn't download $file from $owner/$name"
+}
+
 # The server on the port has to be the one this run is about, or the checks and the log
 # row would describe a different model.
 check_served_model() {
@@ -159,7 +177,12 @@ start_model() {
     return
   fi
   local src=(-hf "$KYBER_MODEL" --no-mmproj)
-  [[ "$KYBER_MODEL" == *.gguf ]] && src=(-m "$KYBER_MODEL")
+  if [[ "$KYBER_MODEL" == hf://* ]]; then
+    fetch_model
+    src=(-m "$MODEL_PATH" --no-mmproj)
+  elif [[ "$KYBER_MODEL" == *.gguf ]]; then
+    src=(-m "$KYBER_MODEL")
+  fi
   if [[ "$KYBER_DSPARK" == 1 ]]; then
     fetch_drafter
     src+=(-md "$STATE/$DRAFTER" --spec-type draft-dspark --spec-draft-n-max 3 -ngld 99)
@@ -170,7 +193,7 @@ start_model() {
     --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
   echo "$want" >"$MODELFILE"
-  echo "   starting (first run downloads $SIZE; log: $LOGFILE)"
+  echo "   starting (log: $LOGFILE)"
   wait_up
   check_served_model
   RUN_MODEL="$want"
