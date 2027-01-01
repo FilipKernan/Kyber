@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = "unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL"
+MODEL = "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL"
 
 # A llama-server that answers just enough for the script and the preflight.
 LLAMA = """
@@ -21,6 +21,7 @@ import json, os, sys, time, http.server
 args = sys.argv[1:]
 def opt(name): return args[args.index(name) + 1]
 with open(os.environ["STUB_STARTS"], "a") as f: f.write("start\\n")
+with open(os.environ["STUB_STARTS"] + ".args", "w") as f: json.dump(args, f)
 time.sleep(float(os.environ.get("STUB_LOAD_SECONDS", "0")))
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -92,6 +93,19 @@ class KyberUpTests(unittest.TestCase):
 
     def rows(self):
         return [l for l in self.log.read_text().splitlines() if "kyber-up.sh" in l]
+
+    def test_default_run_serves_inkling_2_mini_on_an_8gb_card(self):
+        r = self.up()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        args = json.loads(Path(f"{self.starts}.args").read_text())
+        opt = lambda name: args[args.index(name) + 1]
+        self.assertEqual((opt("-hf"), opt("--alias")), (MODEL, "inkling-2-mini"))
+        self.assertEqual(json.loads(opt("--chat-template-kwargs")), {"reasoning_effort": "none"})
+        self.assertEqual((opt("--temp"), opt("--top-p"), opt("--top-k")), ("1.0", "1.0", "0"))
+        self.assertNotIn("--presence-penalty", args)
+        # Experts stay in system RAM; op offload would put a ~7 GB buffer on the card.
+        self.assertIn("--cpu-moe", args)
+        self.assertIn("--no-op-offload", args)
 
     def test_all_passing_run_succeeds(self):
         r = self.up()

@@ -1,6 +1,6 @@
 # Step 1 — Hermes on the desktop, small local model
 
-> Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults (Qwen3.5-4B, thinking off) and logs a row in `docs/model-log.md`.
+> Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults ([Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL`, thinking off) and logs a row in `docs/model-log.md`. It needs llama.cpp b12774 (v1.1.0) or newer and about 18 GB of RAM + VRAM.
 
 Goal: prove the plumbing (Hermes ↔ local OpenAI-compatible endpoint ↔ tool calls) before the rig arrives. No bots, no gateway, no Docker yet.
 
