@@ -102,7 +102,7 @@ task-<id>/
 4. Docker backend per bot
 5. Bots + cron
 6. Task board + Pi worktree runner (ICM stage folders) + Pi MCP extension (Pi has no built-in MCP)
-7. Fine-tune the Laya router once there is enough logged routing traffic
+7. Fine-tune the Laya router once there is enough logged routing traffic (plan, incl. SWE-Decision: [`docs/decision-models.md`](../decision-models.md))
 
 ## Open choices
 - Chat: Matrix vs Signal
