@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL"
+MODEL = "unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL"
 
 # A llama-server that answers just enough for the script and the preflight.
 LLAMA = """

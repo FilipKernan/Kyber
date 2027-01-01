@@ -10,22 +10,22 @@
 # It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
 #
 # Defaults you can override (env vars):
-#   KYBER_MODEL     Hugging Face repo:quant or a local .gguf path   (unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL)
+#   KYBER_MODEL     Hugging Face repo:quant or a local .gguf path   (unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL)
 #   KYBER_ALIAS     model id Hermes sees                              (inkling-2-mini)
 #   KYBER_PORT      llama-server port                                 (8080)
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
 #   KYBER_PROFILE   Hermes agent name                                 (kyber-lab)
 #   LLAMA_SERVER    llama-server binary                               (llama-server)
 #
-# The default model needs llama.cpp b12774 (v1.1.0) or newer, and about 18 GB of
-# RAM + VRAM (a 17.6 GB file).
+# The default model needs llama.cpp b12774 (v1.1.0) or newer, and about 14 GB of
+# RAM + VRAM (a 13.6 GB file).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/kyber"
 mkdir -p "$STATE"
 
-KYBER_MODEL="${KYBER_MODEL:-unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL}"
+KYBER_MODEL="${KYBER_MODEL:-unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL}"
 KYBER_ALIAS="${KYBER_ALIAS:-inkling-2-mini}"
 KYBER_PORT="${KYBER_PORT:-8080}"
 KYBER_CTX="${KYBER_CTX:-65536}"
@@ -132,7 +132,7 @@ start_model() {
     --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
   echo "$KYBER_MODEL" >"$MODELFILE"
-  echo "   starting (first run downloads ~18 GB; log: $LOGFILE)"
+  echo "   starting (first run downloads ~14 GB; log: $LOGFILE)"
   wait_up
   check_served_model
   RUN_MODEL="$KYBER_MODEL"
