@@ -54,6 +54,10 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 - [ ] `hermes -p kyber-lab` survives a 10-turn chat without the context error
 - [ ] Note the model, quant, tok/s and any failures in [`docs/model-log.md`](../docs/model-log.md)
 
+## Fixed model names
+
+After step 1 works, run `./scripts/kyber-models.sh`. Hermes and Pi then ask for `kyber-daily`, so changing the model or engine needs no change in them. See [`models/`](../models/README.md).
+
 ## Optional: forge proxy for small models
 
 [forge](https://github.com/antoinezambelli/forge) sits between Hermes and llama-server and repairs or retries bad tool calls. Run the step 1 checks once without it and once with it, and log both in `model-log.md`, so you see what it adds for your model.

@@ -22,6 +22,7 @@ flowchart TB
 ```bash
 ./scripts/kyber-up.sh desktop   # step 1, on the desktop
 ./scripts/kyber-up.sh matrix    # step 2, on the machine that keeps the gateway
+./scripts/kyber-models.sh       # after step 1: kyber-daily / heavy / overnight
 ```
 
 Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
@@ -45,6 +46,7 @@ Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kybe
 docs/        spec, open choices, model log
 hermes/      step 1: serve a model, preflight it, create the kyber-lab Hermes agent
 pi/          ICM stage-folder template, zones example, Pi models.json example
+models/      fixed model names: roster.yaml, proxy, setup and check
 rig/monitor/ GPU/HBM/ECC/PCIe/disk/pin/model checks, alert de-dup, tests
 gateway/ mcp/ bots/ router/   later steps (READMEs only)
 ```
