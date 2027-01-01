@@ -105,6 +105,13 @@ class SetupHomeserverTests(unittest.TestCase):
         # Restarted every time, so a setting written by an interrupted run is still read.
         self.assertIn("compose up -d --force-recreate", calls)
 
+    def test_synapse_is_told_its_public_address(self):
+        # Without public_baseurl, Synapse answers /.well-known/matrix/client with 404.
+        self.setup_homeserver()
+        self.setup_homeserver()
+        lines = [l for l in self.yaml.read_text().splitlines() if l.startswith("public_baseurl:")]
+        self.assertEqual(lines, [f'public_baseurl: "https://{FQDN}/"'])
+
     def test_waits_for_a_slow_synapse(self):
         self.env["STUB_CURL_FAILS"] = "50"
         r = subprocess.run(["bash", str(self.gateway / "setup-homeserver.sh")], text=True,

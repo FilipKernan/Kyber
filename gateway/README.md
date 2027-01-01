@@ -51,6 +51,7 @@ Then in Element (phone or desktop): homeserver `https://<your MagicDNS name>`, s
 
 ## Done when
 
+- [ ] `python3 gateway/kyber_matrix.py check` passes
 - [ ] `curl https://<MagicDNS name>/_matrix/client/versions` works from your phone's tailnet, not from outside it
 - [ ] DM to `@lab` gets an answer from the step 1 local model
 - [ ] A message from any account other than `@filip` gets no answer

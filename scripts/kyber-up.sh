@@ -320,6 +320,8 @@ cmd_matrix() {
   say "Hermes wiring"
   "${mx[@]}" hermes-env
   "${mx[@]}" status
+  say "Public URLs"
+  "${mx[@]}" check || die "Step 2 not done: a URL your phone needs failed (above). See: tailscale serve status"
   say "Step 2 done"
   echo "   1. In Element (phone or desktop), sign in to the server above as 'filip' and accept the room invites."
   echo "   2. Start the gateway:  hermes gateway run"

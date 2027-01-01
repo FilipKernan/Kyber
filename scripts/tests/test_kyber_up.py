@@ -216,6 +216,30 @@ class KyberUpTests(unittest.TestCase):
         self.assertIn("Inkling 2 Mini only", r.stderr)
         self.assertFalse(self.starts.exists())
 
+    def matrix(self, **env):
+        gateway = self.root / "gateway"
+        gateway.mkdir()
+        (gateway / "setup-homeserver.sh").write_text("#!/bin/sh\n")
+        (gateway / "setup-homeserver.sh").chmod(0o755)
+        (gateway / "kyber_matrix.py").write_text(
+            "import os, sys\nsys.exit(int(os.environ.get('STUB_CHECK_EXIT', '0')) if sys.argv[1] == 'check' else 0)\n")
+        for name in ("docker", "tailscale"):
+            p = self.tmp / "bin" / name
+            p.write_text("#!/bin/sh\n")
+            p.chmod(0o755)
+        return self.up("matrix", **env)
+
+    def test_matrix_step_is_done_when_the_server_checks_out(self):
+        r = self.matrix()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Step 2 done", r.stdout)
+
+    def test_matrix_step_is_not_done_when_a_url_fails(self):
+        r = self.matrix(STUB_CHECK_EXIT="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Step 2 done", r.stdout)
+        self.assertIn("phone", r.stderr)
+
     def test_usage_shows_the_whole_header(self):
         r = self.up("help")
         self.assertIn("only for that model", r.stdout)

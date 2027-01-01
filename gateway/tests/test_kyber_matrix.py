@@ -20,6 +20,7 @@ SECRET = "s3cret"
 
 class FakeSynapse(BaseHTTPRequestHandler):
     users, rooms, sent = {}, [], []
+    well_known = None
     refuse_room = None
 
     def _json(self, code, body):
@@ -38,6 +39,12 @@ class FakeSynapse(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/.well-known/matrix/client":
+            if FakeSynapse.well_known:
+                return self._json(200, FakeSynapse.well_known)
+            return self._json(404, {"errcode": "M_NOT_FOUND", "error": ".well-known not available"})
+        if self.path == "/_matrix/client/versions":
+            return self._json(200, {"versions": ["v1.1"]})
         if self.path == "/_synapse/admin/v1/register":
             return self._json(200, {"nonce": "n1"})
         self._json(404, {})
@@ -125,6 +132,30 @@ class KyberMatrixTest(unittest.TestCase):
         # Synapse's generated secrets may hold '#', which starts a comment only outside quotes.
         text = 'registration_shared_secret: "a#b:c^d"  # note\n'
         self.assertEqual(self.km.yaml_value(text, "registration_shared_secret"), "a#b:c^d")
+
+    def check(self, url=None):
+        url = url or f"http://127.0.0.1:{self.srv.server_port}"
+        with mock.patch.dict(self.env, {"KYBER_MATRIX_PUBLIC_URL": url}):
+            return self.run_cli("check")
+
+    def test_check_passes_when_both_urls_answer(self):
+        self.addCleanup(setattr, FakeSynapse, "well_known", None)
+        FakeSynapse.well_known = {"m.homeserver": {"base_url": "https://kyber.test/"}}
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count(" ok "), 2, r.stdout)
+
+    def test_check_names_the_url_that_fails(self):
+        r = self.check()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stdout, r"FAIL .*/\.well-known/matrix/client.*404")
+        self.assertRegex(r.stdout, r" ok .*/_matrix/client/versions")
+
+    def test_check_with_nothing_listening(self):
+        r = self.check("http://127.0.0.1:1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.count("FAIL "), 2, r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_end_to_end(self):
         # filip is human: password comes from getpass, which reads the tty; patch via stdin is

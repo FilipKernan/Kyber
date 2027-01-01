@@ -3,6 +3,7 @@
 
 Stdlib only (Python 3.11+). Talks to Synapse on 127.0.0.1 for admin calls.
 
+  kyber_matrix.py check                 test the public URLs a phone uses
   kyber_matrix.py accounts              register every account in accounts.toml (skips existing)
   kyber_matrix.py rooms                 create the "kyber" and "kyber-ops" rooms, invite everyone
   kyber_matrix.py hermes-env [NAME...]  write MATRIX_* into each bot's Hermes agent .env
@@ -236,6 +237,22 @@ def cmd_status(_args) -> None:
     print("  rooms:", json.loads(rp.read_text()) if rp.exists() else "none yet")
 
 
+def cmd_check(_args) -> None:
+    """What a phone needs from the public address: discovery and the client API."""
+    base = public_url().rstrip("/")
+    failed = False
+    for path, key in (("/.well-known/matrix/client", "m.homeserver"), ("/_matrix/client/versions", "versions")):
+        try:
+            with urllib.request.urlopen(base + path, timeout=30) as r:
+                problem = "" if key in json.loads(r.read()) else f"answered without '{key}'"
+        except (OSError, ValueError) as e:  # HTTPError and URLError are OSErrors
+            problem = str(e)
+        print(f"  FAIL {base + path}: {problem}" if problem else f"   ok  {base + path}")
+        failed = failed or bool(problem)
+    if failed:
+        sys.exit(1)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -249,6 +266,7 @@ def main() -> None:
     p.add_argument("--account", default="monitor")
     p.set_defaults(fn=cmd_send)
     sub.add_parser("status").set_defaults(fn=cmd_status)
+    sub.add_parser("check").set_defaults(fn=cmd_check)
     args = ap.parse_args()
     args.fn(args)
 

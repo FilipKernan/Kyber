@@ -43,6 +43,11 @@ rc_invites:
 YAML
 fi
 
+if ! grep -q '^public_baseurl:' data/homeserver.yaml; then
+  # Without it Synapse answers /.well-known/matrix/client with 404, which phone apps report.
+  printf '\npublic_baseurl: "https://%s/"\n' "$FQDN" >>data/homeserver.yaml
+fi
+
 # Recreated every time, so Synapse reads the settings even if an earlier run stopped halfway.
 docker compose up -d --force-recreate
 for _ in $(seq 120); do
