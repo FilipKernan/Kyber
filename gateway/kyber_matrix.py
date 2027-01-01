@@ -23,11 +23,18 @@ import re
 import secrets
 import sys
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11, e.g. Ubuntu 22.04's 3.10
+    try:
+        import tomli as tomllib
+    except ImportError:
+        sys.exit("kyber_matrix.py needs a TOML reader on Python < 3.11: sudo apt install python3-tomli")
 
 HERE = Path(__file__).resolve().parent
 LOCAL_URL = os.environ.get("KYBER_SYNAPSE_LOCAL", "http://127.0.0.1:8008")

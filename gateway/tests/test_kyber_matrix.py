@@ -155,5 +155,27 @@ class KyberMatrixTest(unittest.TestCase):
         self.assertEqual(len(FakeSynapse.sent), n)  # empty input sends nothing
 
 
+class OldPythonTests(unittest.TestCase):
+    """Ubuntu 22.04 ships Python 3.10, which has no tomllib; apt's python3-tomli stands in."""
+
+    def load(self, tomli_source):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tomli.py").write_text(tomli_source)
+            code = ("import sys; sys.modules['tomllib'] = None; sys.path[:0] = [sys.argv[1], sys.argv[2]]; "
+                    "import kyber_matrix; print(kyber_matrix.load_accounts())")
+            return subprocess.run([sys.executable, "-c", code, tmp, str(HERE)], text=True, capture_output=True)
+
+    def test_tomli_is_used_without_tomllib(self):
+        r = self.load("def loads(text): return {'account': [{'user': 'from-tomli'}]}\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("from-tomli", r.stdout)
+
+    def test_without_either_it_says_what_to_install(self):
+        r = self.load("raise ImportError('not installed')\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sudo apt install python3-tomli", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

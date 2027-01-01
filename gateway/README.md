@@ -30,6 +30,8 @@ flowchart LR
 ## Run it
 
 ```bash
+# 0. Only on Python < 3.11 (e.g. Ubuntu 22.04): sudo apt install python3-tomli
+
 # 1. Homeserver + tailnet HTTPS (needs docker compose and tailscale with HTTPS certs on)
 gateway/setup-homeserver.sh
 
