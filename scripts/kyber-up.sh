@@ -10,24 +10,32 @@
 # It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
 #
 # Defaults you can override (env vars):
-#   KYBER_MODEL     Hugging Face repo:quant or a local .gguf path   (unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL)
-#   KYBER_ALIAS     model id Hermes sees                              (qwen3.5-4b)
+#   KYBER_MODEL     Hugging Face repo:quant or a local .gguf path   (unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL)
+#   KYBER_ALIAS     model id Hermes sees                              (inkling-2-mini)
 #   KYBER_PORT      llama-server port                                 (8080)
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
 #   KYBER_PROFILE   Hermes agent name                                 (kyber-lab)
 #   LLAMA_SERVER    llama-server binary                               (llama-server)
+#   KYBER_DSPARK    1 = speculative decoding with Inkling 2 Mini's    (off)
+#                   DSpark drafter (0.5 GB more); only for that model
+#
+# The default model needs llama.cpp b12774 (v1.1.0) or newer, and about 14 GB of
+# RAM + VRAM (a 13.6 GB file).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/kyber"
 mkdir -p "$STATE"
 
-KYBER_MODEL="${KYBER_MODEL:-unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL}"
-KYBER_ALIAS="${KYBER_ALIAS:-qwen3.5-4b}"
+KYBER_MODEL="${KYBER_MODEL:-unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL}"
+KYBER_ALIAS="${KYBER_ALIAS:-inkling-2-mini}"
 KYBER_PORT="${KYBER_PORT:-8080}"
 KYBER_CTX="${KYBER_CTX:-65536}"
 KYBER_PROFILE="${KYBER_PROFILE:-kyber-lab}"
 LLAMA_SERVER="${LLAMA_SERVER:-llama-server}"
+KYBER_DSPARK="${KYBER_DSPARK:-0}"
+DRAFTER="dspark-Inkling-2-Mini-Q8_0.gguf"
+DRAFTER_URL="https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/$DRAFTER"
 BASE_URL="http://127.0.0.1:${KYBER_PORT}/v1"
 PIDFILE="$STATE/llama-server.pid"
 LOGFILE="$STATE/llama-server.log"
@@ -87,6 +95,14 @@ wait_up() {
   die "server not up after 30 min; see $LOGFILE"
 }
 
+# Saved under a .part name until complete, so an interrupted download is retried.
+fetch_drafter() {
+  [[ -f "$STATE/$DRAFTER" ]] && return 0
+  echo "   downloading the DSpark drafter (0.5 GB)"
+  curl -fL --retry 3 -o "$STATE/$DRAFTER.part" "$DRAFTER_URL" || die "couldn't download the drafter from $DRAFTER_URL"
+  mv "$STATE/$DRAFTER.part" "$STATE/$DRAFTER"
+}
+
 # The server on the port has to be the one this run is about, or the checks and the log
 # row would describe a different model.
 check_served_model() {
@@ -97,15 +113,18 @@ check_served_model() {
 
 start_model() {
   say "Model server on :$KYBER_PORT"
+  # What this run asks for; the drafter is part of it, so switching it needs a restart.
+  local want="$KYBER_MODEL"
+  [[ "$KYBER_DSPARK" == 1 ]] && want+=" +dspark"
   if ours; then
     local args running
     args="$(ps -ww -o args= -p "$(cat "$PIDFILE")")"
     running="$(cat "$MODELFILE" 2>/dev/null || true)"
     [[ "$args " == *"--port $KYBER_PORT "* ]] || die "kyber-up already has a server on another port; run '$0 stop' first"
-    [[ "$running" == "$KYBER_MODEL" ]] || die "kyber-up is already running '$running', not '$KYBER_MODEL'; run '$0 stop' first"
+    [[ "$running" == "$want" ]] || die "kyber-up is already running '$running', not '$want'; run '$0 stop' first"
     server_up || { echo "   still starting from an earlier run; waiting (log: $LOGFILE)"; wait_up; }
     check_served_model
-    RUN_MODEL="$KYBER_MODEL"
+    RUN_MODEL="$want"
     ok "already running"
     return
   fi
@@ -117,20 +136,26 @@ start_model() {
   fi
   local src=(-hf "$KYBER_MODEL" --no-mmproj)
   [[ "$KYBER_MODEL" == *.gguf ]] && src=(-m "$KYBER_MODEL")
+  if [[ "$KYBER_DSPARK" == 1 ]]; then
+    fetch_drafter
+    src+=(-md "$STATE/$DRAFTER" --spec-type draft-dspark --spec-draft-n-max 3 -ngld 99)
+  fi
   # Flags: --jinja for tool calls, -c >= 64K and -np 1 for Hermes, thinking off and
-  # Qwen's recommended non-thinking sampling (temp .7, top-p .8, top-k 20, presence 1.5).
+  # Unsloth's sampling for Inkling (temp 1, top-p 1, top-k 0, min-p 0).
+  # For an 8 GB card: --cpu-moe keeps the experts in system RAM, and --no-op-offload
+  # stops llama.cpp from putting a ~7 GB buffer on the card for them (llama.cpp #32910).
   nohup "$LLAMA_SERVER" "${src[@]}" \
     --alias "$KYBER_ALIAS" \
-    --jinja --chat-template-kwargs '{"enable_thinking": false}' \
-    -fa auto -c "$KYBER_CTX" -np 1 -ngl 99 \
-    --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5 \
+    --jinja --chat-template-kwargs '{"reasoning_effort": "none"}' \
+    -fa auto -c "$KYBER_CTX" -np 1 -ngl 99 --cpu-moe --no-op-offload \
+    --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0 \
     --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
-  echo "$KYBER_MODEL" >"$MODELFILE"
-  echo "   starting (first run downloads ~3 GB; log: $LOGFILE)"
+  echo "$want" >"$MODELFILE"
+  echo "   starting (first run downloads ~14 GB; log: $LOGFILE)"
   wait_up
   check_served_model
-  RUN_MODEL="$KYBER_MODEL"
+  RUN_MODEL="$want"
   ok "up as '$KYBER_ALIAS'"
 }
 
@@ -266,5 +291,5 @@ case "${1:-}" in
   matrix)  cmd_matrix ;;
   status)  cmd_status ;;
   stop)    cmd_stop ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

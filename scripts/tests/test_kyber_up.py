@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = "unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL"
+MODEL = "unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL"
 
 # A llama-server that answers just enough for the script and the preflight.
 LLAMA = """
@@ -21,6 +21,7 @@ import json, os, sys, time, http.server
 args = sys.argv[1:]
 def opt(name): return args[args.index(name) + 1]
 with open(os.environ["STUB_STARTS"], "a") as f: f.write("start\\n")
+with open(os.environ["STUB_STARTS"] + ".args", "w") as f: json.dump(args, f)
 time.sleep(float(os.environ.get("STUB_LOAD_SECONDS", "0")))
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -50,6 +51,17 @@ print("PASS  structured tool calls 5/5")
 print("\\nReady for Hermes.")
 """
 
+# Fakes the one download (the drafter) and hands every other request to the real curl.
+CURL = """
+import os, sys
+a = sys.argv[1:]
+url = next((x for x in a if x.startswith("https://huggingface.co/")), None)
+if url is None: os.execv(os.environ["REAL_CURL"], ["curl"] + a)
+with open(os.environ["STUB_DOWNLOADS"], "a") as f: f.write(url + "\\n")
+with open(a[a.index("-o") + 1], "w") as f: f.write("drafter")
+sys.exit(int(os.environ.get("STUB_DOWNLOAD_EXIT", "0")))
+"""
+
 
 def free_port():
     with socket.socket() as s:
@@ -69,17 +81,19 @@ class KyberUpTests(unittest.TestCase):
         self.log.write_text("| Date | Model |\n|---|---|\n")
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO)):
+        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO), ("curl", CURL)):
             p = bin_dir / name
             p.write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
             p.chmod(0o755)
         self.port = free_port()
         self.starts = self.tmp / "starts"
+        self.downloads = self.tmp / "downloads"
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                         HOME=str(self.tmp), XDG_STATE_HOME=str(self.tmp / "state"),
                         KYBER_PORT=str(self.port), STUB_STARTS=str(self.starts),
+                        REAL_CURL=shutil.which("curl"), STUB_DOWNLOADS=str(self.downloads),
                         no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
-        for k in ("KYBER_MODEL", "KYBER_ALIAS", "KYBER_PROFILE", "LLAMA_SERVER"):
+        for k in ("KYBER_MODEL", "KYBER_ALIAS", "KYBER_PROFILE", "KYBER_DSPARK", "LLAMA_SERVER"):
             self.env.pop(k, None)
         self.addCleanup(self.kill_servers)
 
@@ -92,6 +106,61 @@ class KyberUpTests(unittest.TestCase):
 
     def rows(self):
         return [l for l in self.log.read_text().splitlines() if "kyber-up.sh" in l]
+
+    def test_default_run_serves_inkling_2_mini_on_an_8gb_card(self):
+        r = self.up()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        args = json.loads(Path(f"{self.starts}.args").read_text())
+        opt = lambda name: args[args.index(name) + 1]
+        self.assertEqual((opt("-hf"), opt("--alias")), (MODEL, "inkling-2-mini"))
+        self.assertEqual(json.loads(opt("--chat-template-kwargs")), {"reasoning_effort": "none"})
+        self.assertEqual((opt("--temp"), opt("--top-p"), opt("--top-k")), ("1.0", "1.0", "0"))
+        self.assertNotIn("--presence-penalty", args)
+        # Experts stay in system RAM; op offload would put a ~7 GB buffer on the card.
+        self.assertIn("--cpu-moe", args)
+        self.assertIn("--no-op-offload", args)
+        self.assertNotIn("--spec-type", args)
+        self.assertFalse(self.downloads.exists())
+
+    def test_usage_shows_the_whole_header(self):
+        r = self.up("help")
+        self.assertIn("only for that model", r.stdout)
+        self.assertIn("13.6 GB file", r.stdout)
+        self.assertNotIn("set -euo", r.stdout)
+
+    def test_dspark_adds_the_drafter(self):
+        r = self.up(KYBER_DSPARK="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        args = json.loads(Path(f"{self.starts}.args").read_text())
+        opt = lambda name: args[args.index(name) + 1]
+        self.assertEqual((opt("--spec-type"), opt("--spec-draft-n-max"), opt("-ngld")), ("draft-dspark", "3", "99"))
+        drafter = Path(opt("-md"))
+        self.assertEqual((drafter.name, drafter.read_text()), ("dspark-Inkling-2-Mini-Q8_0.gguf", "drafter"))
+        self.assertEqual(self.downloads.read_text().split(), [
+            "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf"])
+        self.assertIn("+dspark", self.rows()[0])
+
+    def test_dspark_drafter_is_downloaded_once(self):
+        self.up(KYBER_DSPARK="1")
+        self.up("stop")
+        r = self.up(KYBER_DSPARK="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.downloads.read_text().split()), 1)
+
+    def test_failed_drafter_download_starts_nothing(self):
+        r = self.up(KYBER_DSPARK="1", STUB_DOWNLOAD_EXIT="22")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("drafter", r.stderr)
+        self.assertFalse(self.starts.exists())
+        # The half file isn't taken for a finished one on the next run.
+        self.assertEqual(self.up(KYBER_DSPARK="1").returncode, 0)
+        self.assertEqual(len(self.downloads.read_text().split()), 2)
+
+    def test_turning_dspark_on_while_ours_is_running_stops_the_run(self):
+        self.assertEqual(self.up().returncode, 0)
+        r = self.up(KYBER_DSPARK="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("already running", r.stderr)
 
     def test_all_passing_run_succeeds(self):
         r = self.up()
