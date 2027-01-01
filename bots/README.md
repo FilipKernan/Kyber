@@ -47,6 +47,7 @@ kyber-sandbox                               # step 4 blocks (optional; skipped i
 kyber-mcp                                   # step 3 blocks (optional; skipped if missing)
 kyber-bots                                  # shows every change, writes nothing
 kyber-bots apply                            # creates agents, writes SOUL.md, merges config.yaml, adds paused cron
+python3 gateway/kyber_matrix.py rooms       # step 2: your direct chat with each new agent
 python3 gateway/kyber_matrix.py hermes-env  # step 2: Matrix tokens into each new agent's .env
 hermes gateway restart
 ```

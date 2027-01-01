@@ -26,6 +26,7 @@ class FakeSynapse(BaseHTTPRequestHandler):
     joined, invited = {}, {}  # room id -> set of user ids
     refuse_join = set()
     join_limit = 0  # how many joins to answer with 429
+    account_data = {}  # user id -> m.direct content
 
     def _user(self):
         return "@" + self.headers["Authorization"].removeprefix("Bearer tok_") + ":kyber.test"
@@ -54,6 +55,12 @@ class FakeSynapse(BaseHTTPRequestHandler):
             return self._json(200, {"versions": ["v1.1"]})
         if self.path == "/_synapse/admin/v1/register":
             return self._json(200, {"nonce": "n1"})
+        if self.path == "/_matrix/client/v3/joined_rooms":
+            return self._json(200, {"joined_rooms": [r for r, who in self.joined.items() if self._user() in who]})
+        if self.path.endswith("/account_data/m.direct"):
+            if self._user() in self.account_data:
+                return self._json(200, self.account_data[self._user()])
+            return self._json(404, {"errcode": "M_NOT_FOUND", "error": "Account data not found"})
         room, _, what = self.path.removeprefix("/_matrix/client/v3/rooms/").partition("/")
         if what == "joined_members":
             return self._json(200, {"joined": {u: {} for u in self.joined[urllib.parse.unquote(room)]}})
@@ -75,9 +82,10 @@ class FakeSynapse(BaseHTTPRequestHandler):
         if self.path == "/_matrix/client/v3/createRoom":
             # Real Synapse (room version 12) gives the creator power itself and rejects a listed one.
             creator = self._user()
-            if b.get("room_version") != "12" or creator in b["power_level_content_override"]["users"]:
+            if not b.get("is_direct") and (b.get("room_version") != "12"
+                                           or creator in b["power_level_content_override"]["users"]):
                 return self._json(400, {"errcode": "M_UNKNOWN", "error": "Creator must not appear in content.users"})
-            if b["name"] == FakeSynapse.refuse_room:
+            if "name" in b and b["name"] == FakeSynapse.refuse_room:
                 return self._json(400, {"errcode": "M_UNKNOWN", "error": "Cannot invite so many users at once"})
             self.rooms.append(b)
             room_id = f"!r{len(self.rooms)}:kyber.test"
@@ -104,6 +112,9 @@ class FakeSynapse(BaseHTTPRequestHandler):
         self._json(404, {})
 
     def do_PUT(self):
+        if self.path.endswith("/account_data/m.direct"):
+            self.account_data[self._user()] = self._body()
+            return self._json(200, {})
         self.sent.append((self.path, self.headers.get("Authorization"), self._body()))
         self._json(200, {"event_id": "$e"})
 
@@ -258,8 +269,14 @@ class KyberMatrixTest(unittest.TestCase):
         FakeSynapse.rooms.clear()
         FakeSynapse.joined.clear()
         FakeSynapse.invited.clear()
+        FakeSynapse.account_data.clear()
+        # test_end_to_end expects to make the first room, so leave none behind.
+        for store in (FakeSynapse.rooms, FakeSynapse.joined, FakeSynapse.invited, FakeSynapse.account_data):
+            self.addCleanup(store.clear)
         self.addCleanup(FakeSynapse.refuse_join.clear)
-        patch = mock.patch.dict(self.env, {"KYBER_MATRIX_SECRETS": tmp.name})
+        self.secrets = Path(tmp.name)
+        self.hermes = self.secrets / "hermes"  # no agents yet, see add_agents
+        patch = mock.patch.dict(self.env, {"KYBER_MATRIX_SECRETS": tmp.name, "HERMES_HOME": str(self.hermes)})
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -303,6 +320,79 @@ class KyberMatrixTest(unittest.TestCase):
         self.assertEqual(self.members("!r1:kyber.test"), {"monitor", "scout"})  # the others still join
         self.assertIn("ops", json.loads((Path(self.env["KYBER_MATRIX_SECRETS"]) / "rooms.json").read_text()))
         self.assertNotIn("Traceback", r.stderr)
+
+
+    # ------------------------------------------------------------------ direct chats
+
+    def add_agents(self, *profiles):
+        for profile in profiles:
+            (self.hermes / "profiles" / profile).mkdir(parents=True)
+
+    def rooms_ok(self):
+        r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads((self.secrets / "rooms.json").read_text())
+
+    def test_rooms_makes_an_unencrypted_direct_chat_with_each_bot_that_has_an_agent(self):
+        self.saved_accounts("filip", "monitor", "lab", "scout")
+        self.add_agents("scout")  # lab's Hermes agent doesn't exist: nothing would answer
+        FakeSynapse.account_data["@filip:kyber.test"] = {"@friend:kyber.test": ["!old:kyber.test"]}
+        saved = self.rooms_ok()
+        self.assertEqual(list(saved["direct"]), ["scout"])
+        room = saved["direct"]["scout"]
+        self.assertEqual(self.members(room), {"filip", "scout"})  # two members is what Hermes calls a DM
+        made = FakeSynapse.rooms[-1]
+        self.assertTrue(made["is_direct"])
+        self.assertNotIn("m.room.encryption", json.dumps(made))
+        self.assertEqual(FakeSynapse.account_data["@filip:kyber.test"],
+                         {"@friend:kyber.test": ["!old:kyber.test"], "@scout:kyber.test": [room]})
+
+    def test_rerun_keeps_the_direct_chat_and_brings_the_bot_back(self):
+        self.saved_accounts("filip", "monitor", "scout")
+        self.add_agents("scout")
+        room = self.rooms_ok()["direct"]["scout"]
+        FakeSynapse.joined[room].discard("@scout:kyber.test")
+        self.assertEqual(self.rooms_ok()["direct"]["scout"], room)
+        self.assertEqual(self.members(room), {"filip", "scout"})
+        self.assertEqual(len(FakeSynapse.rooms), 3)
+
+    def test_rerun_replaces_a_direct_chat_you_left(self):
+        self.saved_accounts("filip", "monitor", "scout")
+        self.add_agents("scout")
+        old = self.rooms_ok()["direct"]["scout"]
+        FakeSynapse.joined[old].discard("@filip:kyber.test")
+        new = self.rooms_ok()["direct"]["scout"]
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.members(new), {"filip", "scout"})
+        self.assertEqual(FakeSynapse.account_data["@filip:kyber.test"], {"@scout:kyber.test": [new]})
+
+    def test_rooms_fails_and_names_a_bot_missing_from_its_direct_chat(self):
+        self.saved_accounts("filip", "monitor", "scout")
+        self.add_agents("scout")
+        FakeSynapse.refuse_join.add("@scout:kyber.test")
+        r = self.run_cli("rooms")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stderr, r"scout.*not in your direct chat")
+
+    def test_a_bot_belongs_to_its_owner(self):
+        # The second user gets their own bot: its chat, and who it obeys, are theirs, not yours.
+        self.saved_accounts("filip", "monitor", "scout", "rachel", "rachel-lab")
+        self.add_agents("scout", "rachel-lab")
+        accounts = [{"name": "filip", "human": True}, {"name": "rachel", "human": True}, {"name": "monitor"},
+                    {"name": "scout", "profile": "scout"},
+                    {"name": "rachel-lab", "profile": "rachel-lab", "owner": "rachel"}]
+        with mock.patch.object(self.km, "load_accounts", lambda: accounts), \
+                mock.patch.object(self.km, "SECRETS", self.secrets), \
+                mock.patch.object(self.km, "HERMES_HOME", self.hermes), \
+                mock.patch.dict(os.environ, self.env), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.km.cmd_rooms(None)
+            self.km.cmd_hermes_env(mock.Mock(names=[]))
+        direct = json.loads((self.secrets / "rooms.json").read_text())["direct"]
+        self.assertEqual(self.members(direct["rachel-lab"]), {"rachel", "rachel-lab"})
+        self.assertEqual(self.members(direct["scout"]), {"filip", "scout"})
+        env = (self.hermes / "profiles/rachel-lab/.env").read_text()
+        self.assertIn("MATRIX_ALLOWED_USERS=@rachel:kyber.test\n", env)
 
 
 class OldPythonTests(unittest.TestCase):
