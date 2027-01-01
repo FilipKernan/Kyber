@@ -5,6 +5,9 @@ services:
     image: matrixdotorg/synapse:latest   # pin a version tag once step 2 works
     container_name: kyber-synapse
     restart: unless-stopped
+    environment:                         # setup-homeserver.sh writes both to .env
+      UID: ${KYBER_UID:-991}
+      GID: ${KYBER_GID:-991}
     volumes:
       - ./data:/data                     # homeserver.yaml, signing key, SQLite DB, media
     ports:

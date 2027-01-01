@@ -3,8 +3,9 @@
 
 Stdlib only (Python 3.11+). Talks to Synapse on 127.0.0.1 for admin calls.
 
+  kyber_matrix.py check                 test the public URLs a phone uses
   kyber_matrix.py accounts              register every account in accounts.toml (skips existing)
-  kyber_matrix.py rooms                 create the "kyber" and "kyber-ops" rooms, invite everyone
+  kyber_matrix.py rooms                 create the "kyber" and "kyber-ops" rooms, invite, join the bots
   kyber_matrix.py hermes-env [NAME...]  write MATRIX_* into each bot's Hermes agent .env
   kyber_matrix.py send [--room ops]     post stdin as an m.notice (rig monitor alerts)
   kyber_matrix.py status                list saved accounts and rooms
@@ -23,11 +24,18 @@ import re
 import secrets
 import sys
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11, e.g. Ubuntu 22.04's 3.10
+    try:
+        import tomli as tomllib
+    except ImportError:
+        sys.exit("kyber_matrix.py needs a TOML reader on Python < 3.11: sudo apt install python3-tomli")
 
 HERE = Path(__file__).resolve().parent
 LOCAL_URL = os.environ.get("KYBER_SYNAPSE_LOCAL", "http://127.0.0.1:8008")
@@ -45,8 +53,9 @@ def load_accounts(path: Path = HERE / "accounts.toml") -> list[dict]:
 
 def yaml_value(text: str, key: str) -> str | None:
     """Read a top-level scalar from homeserver.yaml without a YAML library."""
-    m = re.search(rf'^{re.escape(key)}:\s*"?([^"\n#]+?)"?\s*(#.*)?$', text, re.M)
-    return m.group(1).strip() if m else None
+    # Quoted values may hold '#' (Synapse's generated secrets do); unquoted ones end at a comment.
+    m = re.search(rf'^{re.escape(key)}:[ \t]*(?:"([^"\n]*)"|([^"\n#]+?))[ \t]*(#.*)?$', text, re.M)
+    return (m.group(1) if m.group(1) is not None else m.group(2).strip()) if m else None
 
 
 def server_name() -> str:
@@ -76,11 +85,16 @@ def api(method: str, path: str, body: dict | None = None, token: str | None = No
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        raise SystemExit(f"{method} {path} -> {e.code}: {e.read().decode(errors='replace')[:300]}")
+    for tries_left in reversed(range(5)):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            answer = e.read().decode(errors="replace")[:300]
+            wait = re.search(r'"retry_after_ms":\s*(\d+)', answer)
+            if e.code != 429 or not wait or not tries_left:
+                raise SystemExit(f"{method} {path} -> {e.code}: {answer}")
+            time.sleep(min(int(wait.group(1)) / 1000 + 0.1, 30))  # rate limited: Synapse says how long
 
 
 def save_json(path: Path, data: dict) -> None:
@@ -149,13 +163,39 @@ def cmd_accounts(_args) -> None:
         print(f"  {name}: registered {res['user_id']}")
 
 
+def join_bots(room: str, names: list[str], owner_token: str) -> list[str]:
+    """Join each bot to the room with its own token; returns why any of them is still outside.
+
+    An invite isn't enough: Hermes only accepts one from MATRIX_ALLOWED_USERS (you), and
+    @monitor sends ours. Joining is a no-op for a bot that's already in.
+    """
+    path = f"/_matrix/client/v3/rooms/{urllib.parse.quote(room)}"
+    why = {}
+    for name in names:
+        bot = load_account(name)
+
+        def join():
+            api("POST", f"/_matrix/client/v3/join/{urllib.parse.quote(room)}", {}, token=bot["access_token"])
+
+        try:
+            join()
+        except SystemExit:
+            try:  # no invite waiting (an earlier one was declined, or the bot is new)
+                api("POST", f"{path}/invite", {"user_id": bot["user_id"]}, token=owner_token)
+                join()
+            except SystemExit as e:
+                why[name] = f" ({e})"
+    inside = api("GET", f"{path}/joined_members", token=owner_token)["joined"]
+    return [f"{n}: not in #kyber{why.get(n, '')}" for n in names if load_account(n)["user_id"] not in inside]
+
+
 def cmd_rooms(_args) -> None:
     rooms_path = SECRETS / "rooms.json"
     rooms = json.loads(rooms_path.read_text()) if rooms_path.exists() else {}
     owner = load_account("monitor")
     filip = load_account("filip")["user_id"]
-    bots = [load_account(a["name"])["user_id"] for a in load_accounts()
-            if a.get("profile") and account_file(a["name"]).exists()]
+    names = [a["name"] for a in load_accounts() if a.get("profile") and account_file(a["name"]).exists()]
+    bots = [load_account(n)["user_id"] for n in names]
     for key, title in ROOMS.items():
         if key in rooms:
             print(f"  {key}: exists {rooms[key]}")
@@ -163,11 +203,18 @@ def cmd_rooms(_args) -> None:
         invite = [filip] + (bots if key == "kyber" else [])
         res = api("POST", "/_matrix/client/v3/createRoom", {
             "name": title, "preset": "private_chat", "invite": invite,
-            "power_level_content_override": {"users": {owner["user_id"]: 100, filip: 100}},
+            # In room version 12 the creator (monitor) has full power and may not be listed.
+            "room_version": "12",
+            "power_level_content_override": {"users": {filip: 100}},
         }, token=owner["access_token"])
         rooms[key] = res["room_id"]
+        save_json(rooms_path, rooms)  # now, so a rerun after a later failure doesn't make it twice
         print(f"  {key}: created {res['room_id']} (accept the invite in Element)")
-    save_json(rooms_path, rooms)
+    # Every run, so a rerun repairs a room whose bots never got in.
+    outside = join_bots(rooms["kyber"], names, owner["access_token"])
+    if outside:
+        sys.exit("\n".join(outside))
+    print(f"  kyber: {len(names)} bots joined")
 
 
 def cmd_hermes_env(args) -> None:
@@ -226,6 +273,22 @@ def cmd_status(_args) -> None:
     print("  rooms:", json.loads(rp.read_text()) if rp.exists() else "none yet")
 
 
+def cmd_check(_args) -> None:
+    """What a phone needs from the public address: discovery and the client API."""
+    base = public_url().rstrip("/")
+    failed = False
+    for path, key in (("/.well-known/matrix/client", "m.homeserver"), ("/_matrix/client/versions", "versions")):
+        try:
+            with urllib.request.urlopen(base + path, timeout=30) as r:
+                problem = "" if key in json.loads(r.read()) else f"answered without '{key}'"
+        except (OSError, ValueError) as e:  # HTTPError and URLError are OSErrors
+            problem = str(e)
+        print(f"  FAIL {base + path}: {problem}" if problem else f"   ok  {base + path}")
+        failed = failed or bool(problem)
+    if failed:
+        sys.exit(1)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -239,6 +302,7 @@ def main() -> None:
     p.add_argument("--account", default="monitor")
     p.set_defaults(fn=cmd_send)
     sub.add_parser("status").set_defaults(fn=cmd_status)
+    sub.add_parser("check").set_defaults(fn=cmd_check)
     args = ap.parse_args()
     args.fn(args)
 

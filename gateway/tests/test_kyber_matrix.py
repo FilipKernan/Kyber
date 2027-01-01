@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,14 @@ SECRET = "s3cret"
 
 class FakeSynapse(BaseHTTPRequestHandler):
     users, rooms, sent = {}, [], []
+    well_known = None
+    refuse_room = None
+    joined, invited = {}, {}  # room id -> set of user ids
+    refuse_join = set()
+    join_limit = 0  # how many joins to answer with 429
+
+    def _user(self):
+        return "@" + self.headers["Authorization"].removeprefix("Bearer tok_") + ":kyber.test"
 
     def _json(self, code, body):
         data = json.dumps(body).encode()
@@ -37,8 +46,17 @@ class FakeSynapse(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/.well-known/matrix/client":
+            if FakeSynapse.well_known:
+                return self._json(200, FakeSynapse.well_known)
+            return self._json(404, {"errcode": "M_NOT_FOUND", "error": ".well-known not available"})
+        if self.path == "/_matrix/client/versions":
+            return self._json(200, {"versions": ["v1.1"]})
         if self.path == "/_synapse/admin/v1/register":
             return self._json(200, {"nonce": "n1"})
+        room, _, what = self.path.removeprefix("/_matrix/client/v3/rooms/").partition("/")
+        if what == "joined_members":
+            return self._json(200, {"joined": {u: {} for u in self.joined[urllib.parse.unquote(room)]}})
         self._json(404, {})
 
     def do_POST(self):
@@ -55,8 +73,34 @@ class FakeSynapse(BaseHTTPRequestHandler):
             return self._json(200, {"user_id": uid, "access_token": "tok_" + b["username"],
                                     "device_id": "D1"})
         if self.path == "/_matrix/client/v3/createRoom":
+            # Real Synapse (room version 12) gives the creator power itself and rejects a listed one.
+            creator = self._user()
+            if b.get("room_version") != "12" or creator in b["power_level_content_override"]["users"]:
+                return self._json(400, {"errcode": "M_UNKNOWN", "error": "Creator must not appear in content.users"})
+            if b["name"] == FakeSynapse.refuse_room:
+                return self._json(400, {"errcode": "M_UNKNOWN", "error": "Cannot invite so many users at once"})
             self.rooms.append(b)
-            return self._json(200, {"room_id": f"!r{len(self.rooms)}:kyber.test"})
+            room_id = f"!r{len(self.rooms)}:kyber.test"
+            self.joined[room_id], self.invited[room_id] = {creator}, set(b["invite"])
+            return self._json(200, {"room_id": room_id})
+        if self.path.startswith("/_matrix/client/v3/join/"):
+            room_id = urllib.parse.unquote(self.path.rsplit("/", 1)[1])
+            user = self._user()
+            if FakeSynapse.join_limit:
+                FakeSynapse.join_limit -= 1
+                return self._json(429, {"errcode": "M_LIMIT_EXCEEDED", "error": "Too Many Requests",
+                                        "retry_after_ms": 5})
+            if user in self.refuse_join or user not in self.invited[room_id] | self.joined[room_id]:
+                return self._json(403, {"errcode": "M_FORBIDDEN", "error": "You are not invited to this room."})
+            self.invited[room_id].discard(user)
+            self.joined[room_id].add(user)
+            return self._json(200, {"room_id": room_id})
+        if self.path.startswith("/_matrix/client/v3/rooms/") and self.path.endswith("/invite"):
+            room_id = urllib.parse.unquote(self.path.split("/")[-2])
+            if b["user_id"] in self.joined[room_id]:
+                return self._json(403, {"errcode": "M_FORBIDDEN", "error": "already in the room"})
+            self.invited[room_id].add(b["user_id"])
+            return self._json(200, {})
         self._json(404, {})
 
     def do_PUT(self):
@@ -114,6 +158,35 @@ class KyberMatrixTest(unittest.TestCase):
         self.assertEqual(self.km.yaml_value('server_name: "a.b"  # c\n', "server_name"), "a.b")
         self.assertEqual(self.km.yaml_value("server_name: a.b\n", "server_name"), "a.b")
 
+    def test_yaml_value_keeps_symbols_inside_quotes(self):
+        # Synapse's generated secrets may hold '#', which starts a comment only outside quotes.
+        text = 'registration_shared_secret: "a#b:c^d"  # note\n'
+        self.assertEqual(self.km.yaml_value(text, "registration_shared_secret"), "a#b:c^d")
+
+    def check(self, url=None):
+        url = url or f"http://127.0.0.1:{self.srv.server_port}"
+        with mock.patch.dict(self.env, {"KYBER_MATRIX_PUBLIC_URL": url}):
+            return self.run_cli("check")
+
+    def test_check_passes_when_both_urls_answer(self):
+        self.addCleanup(setattr, FakeSynapse, "well_known", None)
+        FakeSynapse.well_known = {"m.homeserver": {"base_url": "https://kyber.test/"}}
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count(" ok "), 2, r.stdout)
+
+    def test_check_names_the_url_that_fails(self):
+        r = self.check()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stdout, r"FAIL .*/\.well-known/matrix/client.*404")
+        self.assertRegex(r.stdout, r" ok .*/_matrix/client/versions")
+
+    def test_check_with_nothing_listening(self):
+        r = self.check("http://127.0.0.1:1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.count("FAIL "), 2, r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_end_to_end(self):
         # filip is human: password comes from getpass, which reads the tty; patch via stdin is
         # not possible for getpass, so pre-create filip's saved account instead.
@@ -153,6 +226,105 @@ class KyberMatrixTest(unittest.TestCase):
         n = len(FakeSynapse.sent)
         self.assertEqual(self.run_cli("send", stdin="  \n").returncode, 0)
         self.assertEqual(len(FakeSynapse.sent), n)  # empty input sends nothing
+
+    def test_rerun_after_a_failed_room_makes_no_duplicates(self):
+        # First room is created, the second is refused; the rerun must only create the second.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        secrets_dir = Path(tmp.name)
+        for name in ("filip", "monitor"):
+            (secrets_dir / f"{name}.json").write_text(json.dumps(
+                {"user_id": f"@{name}:kyber.test", "access_token": f"tok_{name}", "device_id": "D0"}))
+        FakeSynapse.rooms.clear()
+        self.addCleanup(setattr, FakeSynapse, "refuse_room", None)
+        env = {"KYBER_MATRIX_SECRETS": tmp.name}
+        with mock.patch.dict(self.env, env):
+            FakeSynapse.refuse_room = self.km.ROOMS["ops"]
+            self.assertNotEqual(self.run_cli("rooms").returncode, 0)
+            FakeSynapse.refuse_room = None
+            r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([room["name"] for room in FakeSynapse.rooms], list(self.km.ROOMS.values()))
+        self.assertEqual(set(json.loads((secrets_dir / "rooms.json").read_text())), set(self.km.ROOMS))
+
+
+    def saved_accounts(self, *names):
+        """A fresh secrets folder holding these accounts, and an empty homeserver."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name in names:
+            (Path(tmp.name) / f"{name}.json").write_text(json.dumps(
+                {"user_id": f"@{name}:kyber.test", "access_token": f"tok_{name}", "device_id": "D0"}))
+        FakeSynapse.rooms.clear()
+        FakeSynapse.joined.clear()
+        FakeSynapse.invited.clear()
+        self.addCleanup(FakeSynapse.refuse_join.clear)
+        patch = mock.patch.dict(self.env, {"KYBER_MATRIX_SECRETS": tmp.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def members(self, name):
+        return {u.split(":")[0].lstrip("@") for u in FakeSynapse.joined[name]}
+
+    def test_rooms_joins_every_bot_with_its_own_token(self):
+        # Hermes ignores invites from anyone but you, and @monitor sends them.
+        self.saved_accounts("filip", "monitor", "lab", "scout")
+        r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.members("!r1:kyber.test"), {"monitor", "lab", "scout"})  # not you
+        self.assertEqual(self.members("!r2:kyber.test"), {"monitor"})  # ops: no bots
+
+    def test_rerun_repairs_bots_that_are_not_in_an_existing_room(self):
+        self.saved_accounts("filip", "monitor", "lab", "scout")
+        self.assertEqual(self.run_cli("rooms").returncode, 0)
+        room = "!r1:kyber.test"
+        FakeSynapse.joined[room] -= {"@lab:kyber.test", "@scout:kyber.test"}
+        FakeSynapse.invited[room].add("@lab:kyber.test")  # pending invite; scout has none left
+        r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.members(room), {"monitor", "lab", "scout"})
+        self.assertEqual(len(FakeSynapse.rooms), 2)
+
+    def test_rooms_waits_when_synapse_says_too_many_joins(self):
+        # Synapse limits joins per room: the 11th bot gets a 429 with retry_after_ms.
+        self.saved_accounts("filip", "monitor", "lab", "scout")
+        self.addCleanup(setattr, FakeSynapse, "join_limit", 0)
+        FakeSynapse.join_limit = 3
+        r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.members("!r1:kyber.test"), {"monitor", "lab", "scout"})
+
+    def test_rooms_fails_and_names_a_bot_that_cannot_join(self):
+        self.saved_accounts("filip", "monitor", "lab", "scout")
+        FakeSynapse.refuse_join.add("@lab:kyber.test")
+        r = self.run_cli("rooms")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stderr, r"lab.*not in #kyber")
+        self.assertEqual(self.members("!r1:kyber.test"), {"monitor", "scout"})  # the others still join
+        self.assertIn("ops", json.loads((Path(self.env["KYBER_MATRIX_SECRETS"]) / "rooms.json").read_text()))
+        self.assertNotIn("Traceback", r.stderr)
+
+
+class OldPythonTests(unittest.TestCase):
+    """Ubuntu 22.04 ships Python 3.10, which has no tomllib; apt's python3-tomli stands in."""
+
+    def load(self, tomli_source):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tomli.py").write_text(tomli_source)
+            code = ("import sys; sys.modules['tomllib'] = None; sys.path[:0] = [sys.argv[1], sys.argv[2]]; "
+                    "import kyber_matrix; print(kyber_matrix.load_accounts())")
+            return subprocess.run([sys.executable, "-c", code, tmp, str(HERE)], text=True, capture_output=True)
+
+    def test_tomli_is_used_without_tomllib(self):
+        r = self.load("def loads(text): return {'account': [{'user': 'from-tomli'}]}\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("from-tomli", r.stdout)
+
+    def test_without_either_it_says_what_to_install(self):
+        r = self.load("raise ImportError('not installed')\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sudo apt install python3-tomli", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
 
 if __name__ == "__main__":

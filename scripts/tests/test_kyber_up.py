@@ -13,7 +13,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = "unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL"
+MODEL = "hf://unsloth/Ornith-1.0-9B-GGUF/Ornith-1.0-9B-UD-IQ3_XXS.gguf"
+ORNITH_FILE = "Ornith-1.0-9B-UD-IQ3_XXS.gguf"
+INKLING_FILE = "Inkling-2-Mini-UD-Q3_K_XL.gguf"
 
 # A llama-server that answers just enough for the script and the preflight.
 LLAMA = """
@@ -40,10 +42,17 @@ http.server.HTTPServer(("127.0.0.1", int(opt("--port"))), H).serve_forever()
 """
 
 HERMES = """
-import os, sys
+import json, os, sys
 a = " ".join(sys.argv[1:])
-if "largest" in a: print(os.environ.get("STUB_FILE_ANSWER", "big-one.log"))
-elif "uname" in a: print(os.environ.get("STUB_KERNEL_ANSWER", os.uname().release))
+if "sessions export" in a:
+    sid = sys.argv[sys.argv.index("--session-id") + 1]
+    with open(sys.argv[sys.argv.index("export") + 1], "w") as f:
+        json.dump({"id": sid, "messages": [{"role": "assistant", "content": "", "finish_reason": "stop"}]}, f)
+elif "largest" in a: print(os.environ.get("STUB_FILE_ANSWER", "big-one.log"))
+elif "uname" in a:
+    print(os.environ.get("STUB_KERNEL_ANSWER", os.uname().release))
+    print("\\nsession_id: sess-42", file=sys.stderr)
+    sys.exit(int(os.environ.get("STUB_KERNEL_EXIT", "0")))
 """
 
 CARGO = """
@@ -60,6 +69,17 @@ if url is None: os.execv(os.environ["REAL_CURL"], ["curl"] + a)
 with open(os.environ["STUB_DOWNLOADS"], "a") as f: f.write(url + "\\n")
 with open(a[a.index("-o") + 1], "w") as f: f.write("drafter")
 sys.exit(int(os.environ.get("STUB_DOWNLOAD_EXIT", "0")))
+"""
+
+# `hf download REPO FILE --local-dir DIR` leaves the file at DIR/FILE.
+HF = """
+import os, sys
+a = sys.argv[1:]
+with open(os.environ["STUB_HF"], "a") as f: f.write(" ".join(a) + "\\n")
+if int(os.environ.get("STUB_HF_EXIT", "0")): sys.exit(1)
+d = a[a.index("--local-dir") + 1]
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, a[2]), "w") as f: f.write("weights")
 """
 
 
@@ -81,19 +101,21 @@ class KyberUpTests(unittest.TestCase):
         self.log.write_text("| Date | Model |\n|---|---|\n")
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO), ("curl", CURL)):
+        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO), ("curl", CURL), ("hf", HF)):
             p = bin_dir / name
             p.write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
             p.chmod(0o755)
         self.port = free_port()
         self.starts = self.tmp / "starts"
         self.downloads = self.tmp / "downloads"
+        self.hf = self.tmp / "hf-calls"
+        self.models = self.tmp / "models"
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                         HOME=str(self.tmp), XDG_STATE_HOME=str(self.tmp / "state"),
                         KYBER_PORT=str(self.port), STUB_STARTS=str(self.starts),
-                        REAL_CURL=shutil.which("curl"), STUB_DOWNLOADS=str(self.downloads),
+                        REAL_CURL=shutil.which("curl"), STUB_DOWNLOADS=str(self.downloads), STUB_HF=str(self.hf),
                         no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
-        for k in ("KYBER_MODEL", "KYBER_ALIAS", "KYBER_PROFILE", "KYBER_DSPARK", "LLAMA_SERVER"):
+        for k in ("KYBER_MODEL", "KYBER_ALIAS", "KYBER_PROFILE", "KYBER_DSPARK", "KYBER_MODELS", "LLAMA_SERVER"):
             self.env.pop(k, None)
         self.addCleanup(self.kill_servers)
 
@@ -107,12 +129,12 @@ class KyberUpTests(unittest.TestCase):
     def rows(self):
         return [l for l in self.log.read_text().splitlines() if "kyber-up.sh" in l]
 
-    def test_default_run_serves_inkling_2_mini_on_an_8gb_card(self):
-        r = self.up()
+    def test_inkling_by_name_serves_with_its_own_settings(self):
+        r = self.up(KYBER_MODEL="inkling")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         args = json.loads(Path(f"{self.starts}.args").read_text())
         opt = lambda name: args[args.index(name) + 1]
-        self.assertEqual((opt("-hf"), opt("--alias")), (MODEL, "inkling-2-mini"))
+        self.assertEqual((opt("-m"), opt("--alias")), (str(self.models / INKLING_FILE), "inkling-2-mini"))
         self.assertEqual(json.loads(opt("--chat-template-kwargs")), {"reasoning_effort": "none"})
         self.assertEqual((opt("--temp"), opt("--top-p"), opt("--top-k")), ("1.0", "1.0", "0"))
         self.assertNotIn("--presence-penalty", args)
@@ -122,14 +144,112 @@ class KyberUpTests(unittest.TestCase):
         self.assertNotIn("--spec-type", args)
         self.assertFalse(self.downloads.exists())
 
+    def started_with(self, **env):
+        r = self.up(**env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(Path(f"{self.starts}.args").read_text())
+
+    def assert_ornith_settings(self, args):
+        opt = lambda name: args[args.index(name) + 1]
+        self.assertEqual(opt("--alias"), "ornith-1.0-9b")
+        self.assertEqual((opt("--temp"), opt("--top-p"), opt("--top-k")), ("0.6", "0.95", "20"))
+        self.assertEqual((opt("-ctk"), opt("-ctv"), opt("-c")), ("q8_0", "q8_0", "65536"))
+        # llama.cpp picks how many layers fit on the card; Inkling's placement flags don't apply.
+        for flag in ("-ngl", "--cpu-moe", "--no-op-offload", "--chat-template-kwargs"):
+            self.assertNotIn(flag, args)
+
+    def test_ornith_is_the_default(self):
+        args = self.started_with()
+        self.assertEqual(args[args.index("-m") + 1], str(self.models / ORNITH_FILE))
+        self.assertNotIn("-hf", args)
+        self.assert_ornith_settings(args)
+
+    def test_ornith_by_name(self):
+        args = self.started_with(KYBER_MODEL="ornith")
+        self.assertEqual(args[args.index("-m") + 1], str(self.models / ORNITH_FILE))
+        self.assert_ornith_settings(args)
+
+    def test_ornith_from_a_downloaded_file(self):
+        path = str(self.tmp / "Ornith-1.0-9B-UD-Q4_K_XL.gguf")
+        args = self.started_with(KYBER_MODEL=path)
+        self.assertEqual(args[args.index("-m") + 1], path)
+        self.assert_ornith_settings(args)
+
+    def hf_calls(self):
+        return self.hf.read_text().splitlines() if self.hf.exists() else []
+
+    def test_model_is_fetched_with_hf_download(self):
+        self.started_with()
+        self.assertEqual(self.hf_calls(), [
+            f"download unsloth/Ornith-1.0-9B-GGUF {ORNITH_FILE} --local-dir {self.models}"])
+
+    def test_downloaded_model_needs_no_hf(self):
+        self.models.mkdir()
+        (self.models / ORNITH_FILE).write_text("weights")
+        (self.tmp / "bin" / "hf").unlink()
+        self.started_with(PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin")
+        self.assertEqual(self.hf_calls(), [])
+
+    def test_missing_hf_says_what_to_install(self):
+        (self.tmp / "bin" / "hf").unlink()
+        r = self.up(PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("pipx install huggingface_hub", r.stderr)
+        self.assertFalse(self.starts.exists())
+
+    def test_failed_model_download_starts_nothing(self):
+        r = self.up(STUB_HF_EXIT="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("couldn't download", r.stderr)
+        self.assertFalse(self.starts.exists())
+
+    def test_any_hf_url_and_models_folder(self):
+        other = self.tmp / "elsewhere"
+        args = self.started_with(KYBER_MODEL="hf://someone/repo/Tiny-Q4.gguf", KYBER_MODELS=str(other),
+                                 KYBER_ALIAS="tiny")
+        self.assertEqual(args[args.index("-m") + 1], str(other / "Tiny-Q4.gguf"))
+        self.assertEqual(self.hf_calls(), [f"download someone/repo Tiny-Q4.gguf --local-dir {other}"])
+
+    def test_dspark_is_refused_for_ornith(self):
+        r = self.up(KYBER_MODEL="ornith", KYBER_DSPARK="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Inkling 2 Mini only", r.stderr)
+        self.assertFalse(self.starts.exists())
+
+    def matrix(self, **env):
+        gateway = self.root / "gateway"
+        gateway.mkdir()
+        (gateway / "setup-homeserver.sh").write_text("#!/bin/sh\n")
+        (gateway / "setup-homeserver.sh").chmod(0o755)
+        (gateway / "kyber_matrix.py").write_text(
+            "import os, sys\nsys.exit(int(os.environ.get('STUB_CHECK_EXIT', '0')) if sys.argv[1] == 'check' else 0)\n")
+        for name in ("docker", "tailscale"):
+            p = self.tmp / "bin" / name
+            p.write_text("#!/bin/sh\n")
+            p.chmod(0o755)
+        return self.up("matrix", **env)
+
+    def test_matrix_step_is_done_when_the_server_checks_out(self):
+        r = self.matrix()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Step 2 done", r.stdout)
+
+    def test_matrix_step_is_not_done_when_a_url_fails(self):
+        r = self.matrix(STUB_CHECK_EXIT="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Step 2 done", r.stdout)
+        self.assertIn("phone", r.stderr)
+
     def test_usage_shows_the_whole_header(self):
         r = self.up("help")
         self.assertIn("only for that model", r.stdout)
-        self.assertIn("13.6 GB file", r.stdout)
+        self.assertIn("4.2 GB file", r.stdout)
+        self.assertIn("KYBER_MODELS", r.stdout)
+        self.assertIn("KYBER_MODEL=inkling", r.stdout)
         self.assertNotIn("set -euo", r.stdout)
 
     def test_dspark_adds_the_drafter(self):
-        r = self.up(KYBER_DSPARK="1")
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         args = json.loads(Path(f"{self.starts}.args").read_text())
         opt = lambda name: args[args.index(name) + 1]
@@ -141,24 +261,24 @@ class KyberUpTests(unittest.TestCase):
         self.assertIn("+dspark", self.rows()[0])
 
     def test_dspark_drafter_is_downloaded_once(self):
-        self.up(KYBER_DSPARK="1")
+        self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.up("stop")
-        r = self.up(KYBER_DSPARK="1")
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.downloads.read_text().split()), 1)
 
     def test_failed_drafter_download_starts_nothing(self):
-        r = self.up(KYBER_DSPARK="1", STUB_DOWNLOAD_EXIT="22")
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1", STUB_DOWNLOAD_EXIT="22")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("drafter", r.stderr)
         self.assertFalse(self.starts.exists())
         # The half file isn't taken for a finished one on the next run.
-        self.assertEqual(self.up(KYBER_DSPARK="1").returncode, 0)
+        self.assertEqual(self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1").returncode, 0)
         self.assertEqual(len(self.downloads.read_text().split()), 2)
 
     def test_turning_dspark_on_while_ours_is_running_stops_the_run(self):
-        self.assertEqual(self.up().returncode, 0)
-        r = self.up(KYBER_DSPARK="1")
+        self.assertEqual(self.up(KYBER_MODEL="inkling").returncode, 0)
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("already running", r.stderr)
 
@@ -177,6 +297,19 @@ class KyberUpTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertNotIn("Step 1 done", r.stdout)
         self.assertIn("terminal: fail", self.rows()[0])
+
+    def test_failed_smoke_test_exports_the_session_and_says_why(self):
+        r = self.up(STUB_KERNEL_ANSWER="")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no tool call and no reply", r.stdout)
+        saved = self.tmp / "state" / "kyber" / "smoke-terminal.jsonl"
+        self.assertEqual(json.loads(saved.read_text())["id"], "sess-42")
+        self.assertIn(str(saved), r.stdout)
+
+    def test_smoke_test_timeout_is_reported_as_one(self):
+        r = self.up(STUB_KERNEL_ANSWER="", STUB_KERNEL_EXIT="124")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("timed out after", r.stdout)
 
     def test_rerun_replaces_todays_row(self):
         self.up(STUB_KERNEL_ANSWER="no")

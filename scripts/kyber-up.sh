@@ -10,8 +10,10 @@
 # It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
 #
 # Defaults you can override (env vars):
-#   KYBER_MODEL     Hugging Face repo:quant or a local .gguf path   (unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL)
-#   KYBER_ALIAS     model id Hermes sees                              (inkling-2-mini)
+#   KYBER_MODEL     ornith, inkling, hf://owner/repo/file.gguf,      (ornith)
+#                   a local .gguf path, or repo:quant (needs llama.cpp with HTTPS)
+#   KYBER_MODELS    folder that `hf download` saves models to         (~/models)
+#   KYBER_ALIAS     model id Hermes sees                (ornith-1.0-9b or inkling-2-mini)
 #   KYBER_PORT      llama-server port                                 (8080)
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
 #   KYBER_PROFILE   Hermes agent name                                 (kyber-lab)
@@ -19,16 +21,40 @@
 #   KYBER_DSPARK    1 = speculative decoding with Inkling 2 Mini's    (off)
 #                   DSpark drafter (0.5 GB more); only for that model
 #
-# The default model needs llama.cpp b12774 (v1.1.0) or newer, and about 14 GB of
-# RAM + VRAM (a 13.6 GB file).
+# ornith  = unsloth/Ornith-1.0-9B-GGUF, Ornith-1.0-9B-UD-IQ3_XXS.gguf, a 4.2 GB file.
+#           llama.cpp puts as many layers on the GPU as fit, the rest in system RAM.
+# inkling = KYBER_MODEL=inkling: Inkling-2-Mini-UD-Q3_K_XL.gguf, a 13.6 GB file,
+#           about 14 GB of RAM + VRAM, llama.cpp b12774 (v1.1.0) or newer.
+# Both are fetched with `hf download`, so llama.cpp doesn't need HTTPS support.
+# A model with "Inkling" in its name gets Inkling's server settings; any other gets Ornith's.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/kyber"
 mkdir -p "$STATE"
 
-KYBER_MODEL="${KYBER_MODEL:-unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL}"
-KYBER_ALIAS="${KYBER_ALIAS:-inkling-2-mini}"
+KYBER_MODEL="${KYBER_MODEL:-ornith}"
+case "$KYBER_MODEL" in
+  ornith) KYBER_MODEL="hf://unsloth/Ornith-1.0-9B-GGUF/Ornith-1.0-9B-UD-IQ3_XXS.gguf" ;;
+  inkling) KYBER_MODEL="hf://unsloth/Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q3_K_XL.gguf" ;;
+esac
+KYBER_MODELS="${KYBER_MODELS:-$HOME/models}"
+# Server settings per model. -c >= 64K, -np 1 and --jinja (tool calls) are shared, below.
+if [[ "${KYBER_MODEL,,}" == *inkling* ]]; then
+  FAMILY=inkling DEFAULT_ALIAS=inkling-2-mini SIZE="13.6 GB" SETTINGS="thinking off"
+  # Thinking off and Unsloth's sampling. For a small card: --cpu-moe keeps the experts in
+  # system RAM, and --no-op-offload stops llama.cpp from putting a ~7 GB buffer on the
+  # card for them (llama.cpp #32910).
+  MODEL_FLAGS=(--chat-template-kwargs '{"reasoning_effort": "none"}'
+    -ngl 99 --cpu-moe --no-op-offload
+    --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0)
+else
+  FAMILY=ornith DEFAULT_ALIAS=ornith-1.0-9b SIZE="4.2 GB" SETTINGS="q8_0 K/V cache"
+  # No -ngl: llama.cpp fits the layers to the card. The 8-bit K/V cache leaves room for
+  # more of them at 64K. Sampling is the model card's; thinking stays at its default (on).
+  MODEL_FLAGS=(-ctk q8_0 -ctv q8_0 --temp 0.6 --top-p 0.95 --top-k 20)
+fi
+KYBER_ALIAS="${KYBER_ALIAS:-$DEFAULT_ALIAS}"
 KYBER_PORT="${KYBER_PORT:-8080}"
 KYBER_CTX="${KYBER_CTX:-65536}"
 KYBER_PROFILE="${KYBER_PROFILE:-kyber-lab}"
@@ -103,6 +129,20 @@ fetch_drafter() {
   mv "$STATE/$DRAFTER.part" "$STATE/$DRAFTER"
 }
 
+# Sets MODEL_PATH for an hf://owner/repo/file.gguf model, downloading it if it isn't there.
+# hf does the download, since llama.cpp built without OpenSSL can't.
+fetch_model() {
+  local rest="${KYBER_MODEL#hf://}" owner name file
+  IFS=/ read -r owner name file <<<"$rest"
+  MODEL_PATH="$KYBER_MODELS/$file"
+  [[ -f "$MODEL_PATH" ]] && return 0
+  have hf || die "hf not found, and it's needed to download the model. Install it with:
+         pipx install huggingface_hub      (or: pip install -U huggingface_hub)
+         then re-run. pipx itself: sudo apt install pipx && pipx ensurepath"
+  echo "   downloading $file ($SIZE) to $KYBER_MODELS"
+  hf download "$owner/$name" "$file" --local-dir "$KYBER_MODELS" || die "couldn't download $file from $owner/$name"
+}
+
 # The server on the port has to be the one this run is about, or the checks and the log
 # row would describe a different model.
 check_served_model() {
@@ -113,6 +153,8 @@ check_served_model() {
 
 start_model() {
   say "Model server on :$KYBER_PORT"
+  [[ "$KYBER_DSPARK" != 1 || "$FAMILY" == inkling ]] ||
+    die "KYBER_DSPARK=1 works with Inkling 2 Mini only; add KYBER_MODEL=inkling or drop it"
   # What this run asks for; the drafter is part of it, so switching it needs a restart.
   local want="$KYBER_MODEL"
   [[ "$KYBER_DSPARK" == 1 ]] && want+=" +dspark"
@@ -135,24 +177,23 @@ start_model() {
     return
   fi
   local src=(-hf "$KYBER_MODEL" --no-mmproj)
-  [[ "$KYBER_MODEL" == *.gguf ]] && src=(-m "$KYBER_MODEL")
+  if [[ "$KYBER_MODEL" == hf://* ]]; then
+    fetch_model
+    src=(-m "$MODEL_PATH" --no-mmproj)
+  elif [[ "$KYBER_MODEL" == *.gguf ]]; then
+    src=(-m "$KYBER_MODEL")
+  fi
   if [[ "$KYBER_DSPARK" == 1 ]]; then
     fetch_drafter
     src+=(-md "$STATE/$DRAFTER" --spec-type draft-dspark --spec-draft-n-max 3 -ngld 99)
   fi
-  # Flags: --jinja for tool calls, -c >= 64K and -np 1 for Hermes, thinking off and
-  # Unsloth's sampling for Inkling (temp 1, top-p 1, top-k 0, min-p 0).
-  # For an 8 GB card: --cpu-moe keeps the experts in system RAM, and --no-op-offload
-  # stops llama.cpp from putting a ~7 GB buffer on the card for them (llama.cpp #32910).
   nohup "$LLAMA_SERVER" "${src[@]}" \
     --alias "$KYBER_ALIAS" \
-    --jinja --chat-template-kwargs '{"reasoning_effort": "none"}' \
-    -fa auto -c "$KYBER_CTX" -np 1 -ngl 99 --cpu-moe --no-op-offload \
-    --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0 \
+    --jinja -fa auto -c "$KYBER_CTX" -np 1 "${MODEL_FLAGS[@]}" \
     --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
   echo "$want" >"$MODELFILE"
-  echo "   starting (first run downloads ~14 GB; log: $LOGFILE)"
+  echo "   starting (log: $LOGFILE)"
   wait_up
   check_served_model
   RUN_MODEL="$want"
@@ -184,27 +225,48 @@ hermes_agent() {
   hermes -p "$KYBER_PROFILE" doctor 2>&1 | sed 's/^/   /' || warn "doctor reported problems (above)"
 }
 
+# One smoke prompt, run in folder $1 with toolsets $2. Sets OUT, RC (124 = timed out) and TOOK.
+ask() {
+  local start=$SECONDS
+  RC=0
+  OUT="$(cd "$1" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t "$2" -q "$3" 2>&1)" || RC=$?
+  TOOK=$((SECONDS - start))
+}
+
+# After a failed smoke test: show the output, keep the session, and say what went wrong.
+explain() {
+  local id file="$STATE/smoke-$1.jsonl"
+  tail -8 <<<"$OUT" | sed 's/^/        /'
+  rm -f "$file"
+  id="$(sed -n 's/^session_id: *\([^ ]*\).*/\1/p' <<<"$OUT" | tail -1)"
+  if [[ -n "$id" ]]; then
+    timeout 60 hermes -p "$KYBER_PROFILE" sessions export "$file" --session-id "$id" >/dev/null 2>&1 || true
+  fi
+  python3 -I "$ROOT/scripts/smoke_diagnose.py" "$RC" "$TOOK" "$file" | sed 's/^/        /'
+  if [[ -s "$file" ]]; then echo "        full session (has your system prompt): $file"
+  else echo "        no session saved; find it with: hermes -p $KYBER_PROFILE sessions list --all"; fi
+}
+
 smoke() {
   say "Smoke tests"
   local dir; dir="$(mktemp -d)"
   head -c 2000 /dev/zero >"$dir/notes.txt"
   head -c 200000 /dev/zero >"$dir/big-one.log"
   head -c 50000 /dev/zero >"$dir/data.csv"
-  local a b
-  a="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t file \
-       -q "List the files in this folder and tell me which one is largest. Reply with only that file's name." 2>&1 || true)"
+  ask "$dir" file "List the files in this folder and tell me which one is largest. Reply with only that file's name."
+  local a="$OUT"
   if grep -qF "big-one.log" <<<"$a" && ! grep -qE 'notes\.txt|data\.csv' <<<"$a"; then SMOKE1=pass; ok "file tool: found the largest file"
-  else SMOKE1=fail; warn "file tool: the answer didn't name big-one.log alone"; echo "$a" | tail -8 | sed 's/^/        /'; fi
-  b="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t file,terminal \
-       -q "Run 'uname -a' and tell me the kernel version." 2>&1 || true)"
+  else SMOKE1=fail; warn "file tool: the answer didn't name big-one.log alone"; explain file; fi
+  ask "$dir" file,terminal "Run 'uname -a' and tell me the kernel version."
+  local b="$OUT"
   if grep -qF "$(uname -r | cut -d- -f1)" <<<"$b"; then SMOKE2=pass; ok "terminal tool: reported the kernel"
-  else SMOKE2=fail; warn "terminal tool: kernel version not in the answer"; echo "$b" | tail -8 | sed 's/^/        /'; fi
+  else SMOKE2=fail; warn "terminal tool: kernel version not in the answer"; explain terminal; fi
   rm -rf "$dir"
 }
 
 log_row() {
   local log="$ROOT/docs/model-log.md" today; today="$(date +%F)"
-  local row="| $today | $RUN_MODEL | llama-server --jinja, thinking off, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
+  local row="| $today | $RUN_MODEL | llama-server --jinja, $SETTINGS, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
   # Replace the row this script wrote today for this model; leave hand-edited rows alone.
   python3 -I - "$log" "| $today | $RUN_MODEL |" "$row" <<'PY'
 import sys
@@ -258,8 +320,11 @@ cmd_matrix() {
   say "Hermes wiring"
   "${mx[@]}" hermes-env
   "${mx[@]}" status
+  say "Public URLs"
+  "${mx[@]}" check || die "Step 2 not done: a URL your phone needs failed (above). See: tailscale serve status"
   say "Step 2 done"
   echo "   1. In Element (phone or desktop), sign in to the server above as 'filip' and accept the room invites."
+  echo "      Then write '@lab hello' in #kyber. Don't use a DM: Element encrypts it, and the bots can't read that."
   echo "   2. Start the gateway:  hermes gateway run"
   echo "   Bots that show 'skipped' get wired after step 5 (kyber-bots apply), then re-run: $0 matrix"
 }
