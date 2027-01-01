@@ -1,6 +1,8 @@
 # Step 1 — Hermes on the desktop, small local model
 
 > Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults ([Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q3_K_XL`, thinking off) and logs a row in `docs/model-log.md`. It needs llama.cpp b12774 (v1.1.0) or newer and about 14 GB of RAM + VRAM.
+>
+> Speculative decoding is off by default. `KYBER_DSPARK=1 ./scripts/kyber-up.sh desktop` adds Inkling 2 Mini's 0.5 GB DSpark drafter; run `./scripts/kyber-up.sh stop` first if the server is already up. The log row is marked `+dspark`, so you can compare tok/s.
 
 Goal: prove the plumbing (Hermes ↔ local OpenAI-compatible endpoint ↔ tool calls) before the rig arrives. No bots, no gateway, no Docker yet.
 
