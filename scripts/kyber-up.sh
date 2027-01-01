@@ -31,6 +31,7 @@ LLAMA_SERVER="${LLAMA_SERVER:-llama-server}"
 BASE_URL="http://127.0.0.1:${KYBER_PORT}/v1"
 PIDFILE="$STATE/llama-server.pid"
 LOGFILE="$STATE/llama-server.log"
+MODELFILE="$STATE/llama-server.model"
 export KYBER_PROFILE
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -39,6 +40,17 @@ warn() { printf '   \033[33mwarn\033[0m %s\n' "$*"; }
 die()  { printf '   \033[31mstop\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 server_up() { curl -fsS "$BASE_URL/models" >/dev/null 2>&1; }
+server_id() { curl -fsS "$BASE_URL/models" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0]["id"])'; }
+# True when the pid file names a llama-server that is still running. After a crash or reboot
+# the number may belong to an unrelated process, so the command line is checked too.
+ours() {
+  local pid args
+  [[ -f "$PIDFILE" ]] || return 1
+  pid="$(cat "$PIDFILE")"
+  kill -0 "$pid" 2>/dev/null || return 1
+  args="$(ps -ww -o args= -p "$pid" 2>/dev/null)"
+  [[ "$args" == *"--alias "*"--port "* ]]
+}
 
 # ----------------------------------------------------------------------------- step 1
 
@@ -65,10 +77,41 @@ need_desktop_tools() {
   ok "hermes $(hermes --version 2>/dev/null | head -1)"
 }
 
+wait_up() {
+  for _ in $(seq 900); do
+    server_up && return 0
+    kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { tail -20 "$LOGFILE"; die "llama-server exited; see $LOGFILE"; }
+    sleep 2
+  done
+  die "server not up after 30 min; see $LOGFILE"
+}
+
+# The server on the port has to be the one this run is about, or the checks and the log
+# row would describe a different model.
+check_served_model() {
+  local id; id="$(server_id)"
+  [[ "$id" == "$KYBER_ALIAS" ]] || die "the server on :$KYBER_PORT serves '$id', not '$KYBER_ALIAS'.
+         Stop it, pick another KYBER_PORT, or set KYBER_ALIAS=$id if that's the model you mean."
+}
+
 start_model() {
   say "Model server on :$KYBER_PORT"
+  if ours; then
+    local args running
+    args="$(ps -ww -o args= -p "$(cat "$PIDFILE")")"
+    running="$(cat "$MODELFILE" 2>/dev/null || true)"
+    [[ "$args " == *"--port $KYBER_PORT "* ]] || die "kyber-up already has a server on another port; run '$0 stop' first"
+    [[ "$running" == "$KYBER_MODEL" ]] || die "kyber-up is already running '$running', not '$KYBER_MODEL'; run '$0 stop' first"
+    server_up || { echo "   still starting from an earlier run; waiting (log: $LOGFILE)"; wait_up; }
+    check_served_model
+    RUN_MODEL="$KYBER_MODEL"
+    ok "already running"
+    return
+  fi
   if server_up; then
-    ok "already running ($(curl -fsS "$BASE_URL/models" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0]["id"])'))"
+    check_served_model
+    RUN_MODEL="$KYBER_ALIAS (server not started by kyber-up)"
+    ok "already running ($KYBER_ALIAS)"
     return
   fi
   local src=(-hf "$KYBER_MODEL" --no-mmproj)
@@ -82,13 +125,12 @@ start_model() {
     --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5 \
     --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
+  echo "$KYBER_MODEL" >"$MODELFILE"
   echo "   starting (first run downloads ~3 GB; log: $LOGFILE)"
-  for _ in $(seq 900); do
-    server_up && { ok "up as '$KYBER_ALIAS'"; return; }
-    kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { tail -20 "$LOGFILE"; die "llama-server exited; see $LOGFILE"; }
-    sleep 2
-  done
-  die "server not up after 30 min; see $LOGFILE"
+  wait_up
+  check_served_model
+  RUN_MODEL="$KYBER_MODEL"
+  ok "up as '$KYBER_ALIAS'"
 }
 
 preflight() {
@@ -121,25 +163,33 @@ smoke() {
   head -c 200000 /dev/zero >"$dir/big-one.log"
   head -c 50000 /dev/zero >"$dir/data.csv"
   local a b
-  a="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat --oneshot -t file \
-       -q "List the files in this folder and tell me which one is largest." 2>&1 || true)"
-  if grep -q "big-one.log" <<<"$a"; then SMOKE1=pass; ok "file tool: found the largest file"
-  else SMOKE1=fail; warn "file tool: answer didn't name big-one.log"; echo "$a" | tail -8 | sed 's/^/        /'; fi
-  b="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat --oneshot -t file,terminal \
+  a="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t file \
+       -q "List the files in this folder and tell me which one is largest. Reply with only that file's name." 2>&1 || true)"
+  if grep -qF "big-one.log" <<<"$a" && ! grep -qE 'notes\.txt|data\.csv' <<<"$a"; then SMOKE1=pass; ok "file tool: found the largest file"
+  else SMOKE1=fail; warn "file tool: the answer didn't name big-one.log alone"; echo "$a" | tail -8 | sed 's/^/        /'; fi
+  b="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t file,terminal \
        -q "Run 'uname -a' and tell me the kernel version." 2>&1 || true)"
-  if grep -q "$(uname -r | cut -d- -f1)" <<<"$b"; then SMOKE2=pass; ok "terminal tool: reported the kernel"
+  if grep -qF "$(uname -r | cut -d- -f1)" <<<"$b"; then SMOKE2=pass; ok "terminal tool: reported the kernel"
   else SMOKE2=fail; warn "terminal tool: kernel version not in the answer"; echo "$b" | tail -8 | sed 's/^/        /'; fi
   rm -rf "$dir"
 }
 
 log_row() {
   local log="$ROOT/docs/model-log.md" today; today="$(date +%F)"
-  local row="| $today | $KYBER_MODEL | llama-server --jinja, thinking off, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
-  if grep -qF "| $today | $KYBER_MODEL |" "$log"; then
-    ok "model log already has today's row for this model"
-  else
-    echo "$row" >>"$log"; ok "added a row to docs/model-log.md (commit it when you like)"
-  fi
+  local row="| $today | $RUN_MODEL | llama-server --jinja, thinking off, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
+  # Replace the row this script wrote today for this model; leave hand-edited rows alone.
+  python3 -I - "$log" "| $today | $RUN_MODEL |" "$row" <<'PY'
+import sys
+path, prefix, row = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().splitlines()
+mine = [i for i, l in enumerate(lines) if l.startswith(prefix) and l.endswith("| kyber-up.sh |")]
+if mine:
+    lines[mine[-1]] = row
+else:
+    lines.append(row)
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+  ok "wrote today's row in docs/model-log.md (commit it when you like)"
 }
 
 cmd_desktop() {
@@ -150,6 +200,8 @@ cmd_desktop() {
   hermes_agent
   smoke
   log_row
+  [[ "$SMOKE1" == pass && "$SMOKE2" == pass ]] ||
+    die "Step 1 not done: smoke tests were file: $SMOKE1, terminal: $SMOKE2. Fix that and re-run."
   say "Step 1 done"
   echo "   Talk to it:  hermes -p $KYBER_PROFILE chat"
   echo "   Server keeps running in the background; stop it with: $0 stop"
@@ -189,7 +241,7 @@ cmd_matrix() {
 cmd_status() {
   say "Model server"
   if server_up; then ok "$BASE_URL up"; else warn "not running on :$KYBER_PORT"; fi
-  if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then ok "started by kyber-up (pid $(cat "$PIDFILE"))"; fi
+  if ours; then ok "started by kyber-up (pid $(cat "$PIDFILE"))"; fi
   say "Hermes"
   if have hermes; then hermes profile list 2>/dev/null | sed 's/^/   /'; else warn "not installed"; fi
   say "Matrix"
@@ -199,7 +251,7 @@ cmd_status() {
 }
 
 cmd_stop() {
-  if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+  if ours; then
     kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE" && ok "stopped llama-server"
   else
     warn "no llama-server started by this script is running"
