@@ -1,20 +1,26 @@
 //! One `<id>.json` per paper in a folder. Writes are atomic (temp file + rename).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result};
 
-use super::{Paper, PaperStore, check_id, newest, normalize_tags, now, paper_id_for, rank};
+use super::{Citation, Paper, PaperStore, check_id, merge_citations, newest, normalize_tags, now, paper_id_for, rank};
 
 pub struct LocalStore {
     root: PathBuf,
+    /// Held across each read-then-write, so parallel calls can't drop each other's changes.
+    writes: Mutex<()>,
 }
 
 impl LocalStore {
     pub fn open(root: impl AsRef<Path>) -> Result<LocalStore> {
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        Ok(LocalStore { root })
+        Ok(LocalStore {
+            root,
+            writes: Mutex::new(()),
+        })
     }
 
     fn path(&self, id: &str) -> Result<PathBuf> {
@@ -22,6 +28,21 @@ impl LocalStore {
         Ok(self.root.join(format!("{id}.json")))
     }
 
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.writes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write(&self, paper: &Paper) -> Result<()> {
+        let path = self.path(&paper.id)?;
+        // Per process, so two servers on one folder never write the same temp file.
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_string_pretty(paper)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
+impl PaperStore for LocalStore {
     /// Every readable paper, in file-name order. Files that don't parse are skipped.
     fn all(&self) -> Result<Vec<Paper>> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&self.root)?
@@ -36,16 +57,6 @@ impl LocalStore {
             .collect())
     }
 
-    fn write(&self, paper: &Paper) -> Result<()> {
-        let path = self.path(&paper.id)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(paper)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
-    }
-}
-
-impl PaperStore for LocalStore {
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Paper>> {
         Ok(rank(self.all()?, query, limit))
     }
@@ -63,6 +74,7 @@ impl PaperStore for LocalStore {
     }
 
     fn add(&self, mut paper: Paper) -> Result<(Paper, bool)> {
+        let _writing = self.lock();
         if paper.id.is_empty() {
             paper.id = paper_id_for(&paper.title, &paper.url);
         }
@@ -73,11 +85,13 @@ impl PaperStore for LocalStore {
             paper.added_at = now();
         }
         paper.tags = normalize_tags(&paper.tags);
+        paper.cites = merge_citations(&paper.id, &[], &paper.cites);
         self.write(&paper)?;
         Ok((paper, true))
     }
 
     fn tag(&self, id: &str, tags: &[String]) -> Result<Option<Paper>> {
+        let _writing = self.lock();
         let Some(mut paper) = self.get(id)? else {
             return Ok(None);
         };
@@ -86,6 +100,16 @@ impl PaperStore for LocalStore {
         all.sort();
         all.dedup();
         paper.tags = all;
+        self.write(&paper)?;
+        Ok(Some(paper))
+    }
+
+    fn add_citations(&self, id: &str, cites: &[Citation]) -> Result<Option<Paper>> {
+        let _writing = self.lock();
+        let Some(mut paper) = self.get(id)? else {
+            return Ok(None);
+        };
+        paper.cites = merge_citations(&paper.id, &paper.cites, cites);
         self.write(&paper)?;
         Ok(Some(paper))
     }

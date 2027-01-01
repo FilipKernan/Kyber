@@ -11,6 +11,7 @@ pub mod local;
 pub mod server;
 pub mod surfsense;
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, bail};
@@ -37,6 +38,59 @@ pub struct Paper {
     pub added_by: String,
     #[serde(default)]
     pub added_at: String,
+    /// What this paper cites (its reference list), as far as a bot has recorded it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cites: Vec<Citation>,
+}
+
+/// One entry in a paper's reference list. The cited paper doesn't have to be in
+/// the store: `id` is the id it has or would get there, so the link resolves as
+/// soon as someone files it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Citation {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub year: Option<i32>,
+}
+
+/// A reference as a bot gives it.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct CitationIn {
+    /// The cited paper's id in the store, if you know it. Otherwise it's worked out from the URL or title.
+    #[serde(default)]
+    pub paper_id: Option<String>,
+    pub title: String,
+    /// arXiv or DOI link where there is one; it makes the id match the stored paper.
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub year: Option<i32>,
+}
+
+impl CitationIn {
+    pub fn resolve(&self) -> Result<Citation> {
+        let id = match self.paper_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => {
+                check_id(id)?;
+                id.to_string()
+            }
+            None => {
+                if self.title.trim().is_empty() && self.url.trim().is_empty() {
+                    bail!("a citation needs a title, a url or a paper_id");
+                }
+                paper_id_for(&self.title, self.url.trim())
+            }
+        };
+        Ok(Citation {
+            id,
+            title: self.title.trim().to_string(),
+            url: self.url.trim().to_string(),
+            year: self.year,
+        })
+    }
 }
 
 /// What lists return: enough to pick a paper, without the abstract.
@@ -61,6 +115,7 @@ impl Paper {
             tags: vec![],
             added_by: String::new(),
             added_at: String::new(),
+            cites: vec![],
         }
     }
 
@@ -82,9 +137,19 @@ pub trait PaperStore: Send + Sync {
     /// Returns (paper, created). An existing id is left as it is (no overwrite).
     fn add(&self, paper: Paper) -> Result<(Paper, bool)>;
     fn tag(&self, id: &str, tags: &[String]) -> Result<Option<Paper>>;
+    /// Add to a paper's reference list (no duplicates). None if the paper isn't stored.
+    fn add_citations(&self, id: &str, cites: &[Citation]) -> Result<Option<Paper>>;
+    /// Every stored paper.
+    fn all(&self) -> Result<Vec<Paper>>;
+    /// Stored papers whose reference list includes `id`, newest first.
+    fn cited_by(&self, id: &str) -> Result<Vec<Paper>> {
+        Ok(citing(self.all()?, id))
+    }
 }
 
-static ARXIV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5})").unwrap());
+static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:arxiv\.org/(?:abs|pdf|html)/|10\.48550/arxiv\.)([0-9]{4}\.[0-9]{4,5})").unwrap()
+});
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z0-9]+").unwrap());
 static SAFE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._-]+$").unwrap());
 
@@ -139,6 +204,135 @@ pub fn rank(papers: Vec<Paper>, query: &str, limit: usize) -> Vec<Paper> {
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.added_at.cmp(&a.1.added_at)));
     scored.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
+/// A title reduced to its words, so case and punctuation don't matter.
+fn title_key(title: &str) -> String {
+    words(title).join(" ")
+}
+
+/// A year apart is the same paper (preprint, then publication); a missing year says nothing.
+fn years_agree(a: Option<i32>, b: Option<i32>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| a.abs_diff(b) <= 1)
+}
+
+/// Whether two ids can't be the same paper: two different arXiv ids never are.
+fn distinct_arxiv(a: &str, b: &str) -> bool {
+    a != b && a.starts_with("arxiv-") && b.starts_with("arxiv-")
+}
+
+/// `existing` plus the new references, in order, once each and never the paper itself.
+/// A repeat with more detail (a URL or year the first one lacked) fills those in. The same
+/// title with a URL on only one side counts as a repeat, and the URL's id wins.
+pub fn merge_citations(own_id: &str, existing: &[Citation], new: &[Citation]) -> Vec<Citation> {
+    let mut out: Vec<Citation> = Vec::with_capacity(existing.len() + new.len());
+    for c in existing.iter().chain(new) {
+        if c.id == own_id {
+            continue;
+        }
+        let key = title_key(&c.title);
+        let same = out.iter().position(|o| o.id == c.id).or_else(|| {
+            out.iter().position(|o| {
+                !key.is_empty()
+                    && title_key(&o.title) == key
+                    && (o.url.is_empty() || c.url.is_empty())
+                    && years_agree(o.year, c.year)
+                    && !distinct_arxiv(&o.id, &c.id)
+            })
+        });
+        match same {
+            Some(i) => {
+                let o = &mut out[i];
+                if o.url.is_empty() {
+                    // An id made from the title alone gives way to the one made from the URL.
+                    if !c.url.is_empty() && o.id == paper_id_for(&o.title, "") {
+                        o.id = c.id.clone();
+                    }
+                    o.url = c.url.clone();
+                }
+                if o.year.is_none() {
+                    o.year = c.year;
+                }
+                if o.title.is_empty() {
+                    o.title = c.title.clone();
+                }
+            }
+            None => out.push(c.clone()),
+        }
+    }
+    out
+}
+
+/// Finds the stored paper a reference points to: by id, else by title, since printed
+/// reference lists often have no link.
+struct Index<'a> {
+    ids: HashMap<&'a str, &'a Paper>,
+    titles: HashMap<String, Vec<&'a Paper>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(papers: &'a [Paper]) -> Index<'a> {
+        let mut titles: HashMap<String, Vec<&Paper>> = HashMap::new();
+        for p in papers {
+            titles.entry(title_key(&p.title)).or_default().push(p);
+        }
+        titles.remove("");
+        Index {
+            ids: papers.iter().map(|p| (p.id.as_str(), p)).collect(),
+            titles,
+        }
+    }
+
+    fn find(&self, c: &Citation) -> Option<&'a Paper> {
+        self.ids.get(c.id.as_str()).copied().or_else(|| {
+            self.titles
+                .get(&title_key(&c.title))?
+                .iter()
+                .copied()
+                .find(|p| years_agree(p.year, c.year) && !distinct_arxiv(&p.id, &c.id))
+        })
+    }
+}
+
+pub fn citing(papers: Vec<Paper>, id: &str) -> Vec<Paper> {
+    let index = Index::new(&papers);
+    let found = papers
+        .iter()
+        .filter(|p| p.id != id && p.cites.iter().any(|c| index.find(c).is_some_and(|t| t.id == id)))
+        .cloned()
+        .collect();
+    newest(found, usize::MAX)
+}
+
+/// One paper's place in the citation graph.
+pub struct CitationView {
+    pub paper: Paper,
+    /// Each reference, and whether it is stored (its `id` is then the stored paper's).
+    pub cites: Vec<(Citation, bool)>,
+    pub cited_by: Vec<Paper>,
+}
+
+/// Worked out from one read of the whole store, however long the reference list is.
+pub fn citation_view(papers: Vec<Paper>, id: &str) -> Option<CitationView> {
+    let index = Index::new(&papers);
+    let paper = index.ids.get(id).map(|p| (*p).clone())?;
+    let cites = paper
+        .cites
+        .iter()
+        .filter_map(|c| match index.find(c) {
+            Some(target) if target.id == paper.id => None,
+            Some(target) => Some((
+                Citation {
+                    id: target.id.clone(),
+                    ..c.clone()
+                },
+                true,
+            )),
+            None => Some((c.clone(), false)),
+        })
+        .collect();
+    let cited_by = citing(papers, id);
+    Some(CitationView { paper, cites, cited_by })
 }
 
 pub fn newest(mut papers: Vec<Paper>, limit: usize) -> Vec<Paper> {

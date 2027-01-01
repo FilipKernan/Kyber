@@ -34,6 +34,26 @@ flowchart LR
 | Language | Rust (`mcp/` is one crate: `kyber-mcp` renders, `kyber-papers` serves) | Your call on PR #3: speed, and the compiler and strict parsing catch matrix mistakes before Hermes does |
 | MCP SDK | `rmcp` 3.16, the official Rust SDK | stdio and streamable HTTP, with the Host check on by default |
 
+### Citations: what a paper cites
+
+Each paper has a `cites` list: its reference list, one entry per cited paper with an `id`,
+title, URL and year. The cited paper doesn't have to be in the store. Its `id` is the one it
+has or would get there (the arXiv id when the URL has one), so the link resolves once someone
+files it. Printed reference lists often have no link, so a reference also matches a stored paper
+by title (ignoring case and punctuation, years at most one apart, never two different arXiv ids).
+
+| Tool | Who | What |
+|---|---|---|
+| `add_paper` with `cites` | Scout | File a paper with its references |
+| `add_citations` | Scout | Add references to a stored paper; repeats merge, so re-running is safe |
+| `get_citations` | Scout, Librarian, lab | A paper's references (each marked `in_store`) and the stored papers that cite it |
+
+In SurfSense the list also shows in the note as a "Cites" section. Papers filed before this
+change just have no `cites`.
+
+This is the reference list, not a citation count. Scout still reports counts (OpenAlex or
+Semantic Scholar) in its run report, not in the store.
+
 ### SurfSense: headless in Docker, papers server talks to its API
 
 SurfSense is Apache-2.0, so we can fork it if we ever need to. For now we don't: its own
@@ -85,7 +105,7 @@ Upstream secrets (later: work connectors) go in MetaMCP's server settings, or in
 ## Done when
 
 - [ ] `kyber-lab` lists `mcp__kyber__browser_navigate` and `mcp__kyber__search_papers`
-- [ ] lab can open an arXiv listing but has no `add_paper`; `librarian` sees only the three paper read tools
+- [ ] lab can open an arXiv listing but has no `add_paper`; `librarian` sees only the four paper read tools
 - [ ] a `browser_click` from lab waits for your approval in Matrix
 - [ ] `scout`'s nightly cron can add a paper but a click is denied
 
@@ -95,7 +115,7 @@ Upstream secrets (later: work connectors) go in MetaMCP's server settings, or in
 - The Docker gateway's `remote` server entry `transport_type` (`streamable-http`) and its HTTP path (`/mcp`).
 - SurfSense's API against the real image: the store is tested against a fake server built from SurfSense's own route code (Dec 18), not the container. Check `SURFSENSE_ALLOWED_HOSTS` and the workspace name on first run.
 - The papers image build (`docker compose build papers`): no Docker daemon here, so only `docker compose config` was checked.
-- Tested here: `cargo test --manifest-path mcp/Cargo.toml` (renderer, bad-matrix cases, the CLI, both stores, the server's tool list), plus the papers server by hand over streamable HTTP (add, search, wrong Host refused).
+- Tested here: `cargo test --manifest-path mcp/Cargo.toml` (renderer, bad-matrix cases, the CLI, both stores including citations, the server's tool list), plus the papers server by hand over streamable HTTP (add, search, wrong Host refused) and over stdio (add with cites, add_citations, get_citations).
 
 ## Files
 

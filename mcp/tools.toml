@@ -62,7 +62,7 @@ tools = [
   "playwright:browser_navigate", "playwright:browser_navigate_back", "playwright:browser_snapshot",
   "playwright:browser_take_screenshot", "playwright:browser_wait_for", "playwright:browser_tabs",
   "playwright:browser_close", "playwright:browser_find",
-  "papers:search_papers", "papers:get_paper", "papers:recent_papers",
+  "papers:search_papers", "papers:get_paper", "papers:recent_papers", "papers:get_citations",
 ]
 ask = [
   "playwright:browser_click", "playwright:browser_type", "playwright:browser_press_key",
@@ -75,8 +75,8 @@ tools = [
   "playwright:browser_navigate", "playwright:browser_navigate_back", "playwright:browser_snapshot",
   "playwright:browser_wait_for", "playwright:browser_tabs", "playwright:browser_close",
   "playwright:browser_find",
-  "papers:search_papers", "papers:get_paper", "papers:recent_papers",
-  "papers:add_paper", "papers:tag_paper",
+  "papers:search_papers", "papers:get_paper", "papers:recent_papers", "papers:get_citations",
+  "papers:add_paper", "papers:tag_paper", "papers:add_citations",
 ]
 ask = ["playwright:browser_click", "playwright:browser_type", "playwright:browser_press_key"]
 
@@ -93,7 +93,7 @@ tools = ["tasks:*", "laya:*"]
 ask = []                            # deletes are blocked at the server, not asked
 
 [bots.librarian]
-tools = ["papers:search_papers", "papers:get_paper", "papers:recent_papers"]
+tools = ["papers:search_papers", "papers:get_paper", "papers:recent_papers", "papers:get_citations"]
 ask = []
 
 [bots.bench]

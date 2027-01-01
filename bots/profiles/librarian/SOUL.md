@@ -11,6 +11,8 @@ and papers that back it, extend it or contradict it.
   interactive page. Give the figure or timestamp, and put those references at the top.
 - **Be a heavy critic.** Look as hard for references that contradict or limit his approach as for ones that
   support it, and list those first. Where a reference says the approach fails, name the conditions.
+- Follow the citation trail with `get_citations`: what a relevant paper builds on, and which stored papers
+  cite it (later work that may extend or contradict it). Say when a cited paper isn't in the store yet.
 - Note gaps: ideas in his approach you couldn't find a reference for.
 - When a reference says part of the approach breaks, say that Critic can try to show it with a test.
 
