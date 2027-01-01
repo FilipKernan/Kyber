@@ -1,5 +1,7 @@
 # Step 1 — Hermes on the desktop, small local model
 
+> Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults (Qwen3.5-4B, thinking off) and logs a row in `docs/model-log.md`.
+
 Goal: prove the plumbing (Hermes ↔ local OpenAI-compatible endpoint ↔ tool calls) before the rig arrives. No bots, no gateway, no Docker yet.
 
 ```mermaid
@@ -15,7 +17,7 @@ flowchart LR
 |---|---|---|
 | Context ≥ 64,000 tokens | Hermes refuses smaller windows at startup | `-c 65536` in `serve-local-model.sh` |
 | One slot (`-np 1`) | llama-server splits `-c` across slots | `serve-local-model.sh` |
-| Structured tool calls | Without them, tool calls print as JSON text | `--jinja`; checked by `check_endpoint.py` |
+| Structured tool calls | Without them, tool calls print as JSON text | `--jinja`; checked by `kyber-check-endpoint` |
 | A model with native tool calling | The generic handler works but is less reliable | Your pick (see [open choices](../docs/open-choices.md#4-which-local-model-serves-hermes)) |
 
 ## Run it (on your desktop)
@@ -29,7 +31,8 @@ source ~/.bashrc
 ./hermes/serve-local-model.sh ~/models/<model>.gguf
 
 # 2. Preflight (terminal B): model id, context window, 5/5 tool calls
-python3 hermes/check_endpoint.py
+cargo install --path hermes/check-endpoint --locked   # once: puts kyber-check-endpoint in ~/.cargo/bin
+kyber-check-endpoint
 
 # 3. Isolated Hermes agent pointed at it (your default ~/.hermes is untouched)
 ./hermes/setup-profile.sh <model-id-from-step-2>
@@ -42,7 +45,7 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 
 ## Done when
 
-- [ ] `check_endpoint.py` prints `Ready for Hermes.`
+- [ ] `kyber-check-endpoint` prints `Ready for Hermes.`
 - [ ] Both smoke tests call a tool (you see the tool run, not JSON in the answer)
 - [ ] `hermes -p kyber-lab` survives a 10-turn chat without the context error
 - [ ] Note the model, quant, tok/s and any failures in [`docs/model-log.md`](../docs/model-log.md)
@@ -59,7 +62,7 @@ python3 -m venv ~/kyber/venvs/forge && ~/kyber/venvs/forge/bin/pip install "forg
 ~/kyber/venvs/forge/bin/python -m forge.proxy --backend-url http://127.0.0.1:8080 --backend llamaserver --host 127.0.0.1 --port 8081
 
 # same checks, now through forge
-python3 hermes/check_endpoint.py --base-url http://127.0.0.1:8081/v1
+kyber-check-endpoint --base-url http://127.0.0.1:8081/v1
 ./hermes/setup-profile.sh <model-id> http://127.0.0.1:8081/v1
 ```
 

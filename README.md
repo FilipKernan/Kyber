@@ -14,8 +14,17 @@ flowchart TB
   T3 --> PI["Pi in git worktree (step 6)"]
   PI --> G1{zone gate} --> G2{scaffold review} --> G3{quiz gate} --> MERGE([merge])
   LLM[("Local OpenAI-compatible endpoint<br/>(step 1)")] -.-> GW & PI
-  MON["Rig monitor (plain Python)"] -. alerts .-> GW
+  MON["Rig monitor (plain checks, Rust)"] -. alerts .-> GW
 ```
+
+## Quick start
+
+```bash
+./scripts/kyber-up.sh desktop   # step 1, on the desktop
+./scripts/kyber-up.sh matrix    # step 2, on the machine that keeps the gateway
+```
+
+Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
 
 ## Build order
 

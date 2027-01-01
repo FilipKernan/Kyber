@@ -58,7 +58,7 @@ Found while building step 3 (2026-12-12):
 
 ## 4. Which local model serves Hermes
 
-Hermes needs ≥ 64K context and structured tool calls; Hermes' docs list Llama 3.x, Qwen 2.5 (incl. Coder), Hermes 2/3, Mistral, DeepSeek and Functionary as having native llama.cpp tool-call support. `hermes/check_endpoint.py` tests a candidate in under a minute.
+Hermes needs ≥ 64K context and structured tool calls; Hermes' docs list Llama 3.x, Qwen 2.5 (incl. Coder), Hermes 2/3, Mistral, DeepSeek and Functionary as having native llama.cpp tool-call support. `kyber-check-endpoint` (`hermes/check-endpoint/`) tests a candidate in under a minute.
 
 **forge for small models (added 2026-12-15).** [forge](https://github.com/antoinezambelli/forge) (MIT, `pip install forge-guardrails`, 0.11.1 on PyPI) is a tool-calling reliability layer for self-hosted models. In proxy mode it sits between Hermes or Pi and llama-server and speaks the same OpenAI API, so nothing else changes:
 
@@ -71,7 +71,7 @@ Hermes / Pi ──► forge proxy 127.0.0.1:8081 ──► llama-server 127.0.0.
 | Checks every tool call against the request's tool list | Catches unknown tool names and bad arguments before Hermes sees them |
 | Rescues tool calls in the wrong format (JSON in a code fence, Mistral `[TOOL_CALLS]`, Qwen `<tool_call>` XML) | The "tool call shows as JSON text" failure in step 1 |
 | Retries with a correction, up to 3 times, as one request | Small models get a second try without Hermes knowing |
-| Publishes an eval suite and per-model sampling defaults | A second test for picking the model, beside `check_endpoint.py` |
+| Publishes an eval suite and per-model sampling defaults | A second test for picking the model, beside `kyber-check-endpoint` |
 
 Its README reports an 8B model going from single digits to 84% on its own 26-scenario suite (their numbers, not measured here). Limits: the proxy returns streamed replies only after the whole answer is done, it doesn't compact history or enforce step order (that's its Python `WorkflowRunner`), and it doesn't authenticate callers, so it stays on 127.0.0.1. How to run it is in [`hermes/README.md`](../hermes/README.md#optional-forge-proxy-for-small-models).
 
@@ -79,7 +79,7 @@ Its README reports an 8B model going from single digits to 84% on its own 26-sce
 
 ### Candidates as of 2026-12-15
 
-Read from the model pages on 2026-12-15; nothing here has been run yet. Each still has to pass `hermes/check_endpoint.py` before Hermes uses it.
+Read from the model pages on 2026-12-15; nothing here has been run yet. Each still has to pass `kyber-check-endpoint` before Hermes uses it.
 
 | | Qwen4-35B-A3B | DeepSeek-V4.1-Flash-1214 |
 |---|---|---|
@@ -94,7 +94,7 @@ Read from the model pages on 2026-12-15; nothing here has been run yet. Each sti
 | Fit | Rig: ~21 GB of weights at Q4 fits one V100, table on NVMe. Too big for the current desktop (8 GB GPU, 16 GB RAM) | Rig: UD-Q4_K_XL with the Q8_0 table; the table and the overflow page from NVMe (your pick, Dec 18). UD-IQ3_XXS would fit in RAM but breaks the Q4 floor |
 
 Not confirmed yet:
-- That llama-server's tool-call parsing handles either model's format. Run `check_endpoint.py` first.
+- That llama-server's tool-call parsing handles either model's format. Run `kyber-check-endpoint` first.
 - That the new DeepSeek-V4.1 and Qwen 4 kernels run on V100s (compute 7.0). The rig plan's Basalt notes show some new paths skip V100.
 - Whether Qwen 4 has a 27B. Only the 35B-A3B is out; Qwen4-Max is API only.
 
