@@ -22,7 +22,7 @@ flowchart LR
 | Server name | The host's MagicDNS name, e.g. `kyber-rig.tailXXXX.ts.net` | Override with `KYBER_MATRIX_FQDN`. **Can't be changed later** without a new server, so run step 2 on the machine that will host it long-term, or accept a rebuild when the rig arrives. |
 | Accounts | One per bot + `@monitor` + `@lab` + you | A multiplexed Hermes gateway refuses two agents with the same bot token. |
 | Who can talk to bots | Only `@filip` (`MATRIX_ALLOWED_USERS`) | Plus `MATRIX_ALLOWED_ROOMS` = `#kyber`; DMs are always allowed for allowed users. |
-| Rooms | `#kyber` (bots' home room, cron output lands here), `#kyber-ops` (rig alerts) | Bots need an @mention in `#kyber`; DM a bot to talk without mentions. |
+| Rooms | `#kyber` (bots' home room, cron output lands here), `#kyber-ops` (rig alerts) | Bots need an @mention in `#kyber`. |
 | E2EE | Off | Traffic is already WireGuard + TLS and never leaves your tailnet. Turning it on needs `libolm` (`hermes pm install --extra matrix-e2ee`) and `MATRIX_E2EE_MODE=required`. |
 | Approvals | Hermes default: reactions in Matrix, bound to the requester | Dangerous commands and untrusted-MCP writes ask you with a reaction prompt. |
 | Tokens | `~/.config/kyber/matrix/*.json`, mode 600 | Never in the repo. Bot passwords are random and not kept; the token is the credential. |
@@ -47,13 +47,15 @@ python3 gateway/kyber_matrix.py hermes-env
 hermes gateway run            # foreground first; then: hermes gateway install && hermes gateway start
 ```
 
-Then in Element (phone or desktop): homeserver `https://<your MagicDNS name>`, sign in as `filip`, accept the two room invites, and DM `@lab`.
+Then in Element (phone or desktop): homeserver `https://<your MagicDNS name>`, sign in as `filip`, accept the two room invites, and write `@lab hello` in `#kyber`.
+
+**Don't DM the bots yet.** Element encrypts new DMs, the bots run with E2EE off and can't read them, and [Element X ignores the server setting](https://github.com/element-hq/element-meta/issues/3280) that would turn that default off. `#kyber` is not encrypted.
 
 ## Done when
 
 - [ ] `python3 gateway/kyber_matrix.py check` passes
 - [ ] `curl https://<MagicDNS name>/_matrix/client/versions` works from your phone's tailnet, not from outside it
-- [ ] DM to `@lab` gets an answer from the step 1 local model
+- [ ] `@lab hello` in `#kyber` gets an answer from the step 1 local model
 - [ ] A message from any account other than `@filip` gets no answer
 - [ ] `echo test | python3 gateway/kyber_matrix.py send` shows a notice in `#kyber-ops`, and no bot replies to it
 - [ ] Rig monitor: `alerts.command` set in `rig/monitor/config.toml` and one forced alert arrives
