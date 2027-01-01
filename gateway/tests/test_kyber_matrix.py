@@ -20,6 +20,7 @@ SECRET = "s3cret"
 
 class FakeSynapse(BaseHTTPRequestHandler):
     users, rooms, sent = {}, [], []
+    refuse_room = None
 
     def _json(self, code, body):
         data = json.dumps(body).encode()
@@ -59,6 +60,8 @@ class FakeSynapse(BaseHTTPRequestHandler):
             creator = "@" + self.headers["Authorization"].removeprefix("Bearer tok_") + ":kyber.test"
             if b.get("room_version") != "12" or creator in b["power_level_content_override"]["users"]:
                 return self._json(400, {"errcode": "M_UNKNOWN", "error": "Creator must not appear in content.users"})
+            if b["name"] == FakeSynapse.refuse_room:
+                return self._json(400, {"errcode": "M_UNKNOWN", "error": "Cannot invite so many users at once"})
             self.rooms.append(b)
             return self._json(200, {"room_id": f"!r{len(self.rooms)}:kyber.test"})
         self._json(404, {})
@@ -118,6 +121,11 @@ class KyberMatrixTest(unittest.TestCase):
         self.assertEqual(self.km.yaml_value('server_name: "a.b"  # c\n', "server_name"), "a.b")
         self.assertEqual(self.km.yaml_value("server_name: a.b\n", "server_name"), "a.b")
 
+    def test_yaml_value_keeps_symbols_inside_quotes(self):
+        # Synapse's generated secrets may hold '#', which starts a comment only outside quotes.
+        text = 'registration_shared_secret: "a#b:c^d"  # note\n'
+        self.assertEqual(self.km.yaml_value(text, "registration_shared_secret"), "a#b:c^d")
+
     def test_end_to_end(self):
         # filip is human: password comes from getpass, which reads the tty; patch via stdin is
         # not possible for getpass, so pre-create filip's saved account instead.
@@ -157,6 +165,27 @@ class KyberMatrixTest(unittest.TestCase):
         n = len(FakeSynapse.sent)
         self.assertEqual(self.run_cli("send", stdin="  \n").returncode, 0)
         self.assertEqual(len(FakeSynapse.sent), n)  # empty input sends nothing
+
+    def test_rerun_after_a_failed_room_makes_no_duplicates(self):
+        # First room is created, the second is refused; the rerun must only create the second.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        secrets_dir = Path(tmp.name)
+        for name in ("filip", "monitor"):
+            (secrets_dir / f"{name}.json").write_text(json.dumps(
+                {"user_id": f"@{name}:kyber.test", "access_token": f"tok_{name}", "device_id": "D0"}))
+        FakeSynapse.rooms.clear()
+        self.addCleanup(setattr, FakeSynapse, "refuse_room", None)
+        env = {"KYBER_MATRIX_SECRETS": tmp.name}
+        with mock.patch.dict(self.env, env):
+            FakeSynapse.refuse_room = self.km.ROOMS["ops"]
+            self.assertNotEqual(self.run_cli("rooms").returncode, 0)
+            FakeSynapse.refuse_room = None
+            r = self.run_cli("rooms")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([room["name"] for room in FakeSynapse.rooms], list(self.km.ROOMS.values()))
+        self.assertEqual(set(json.loads((secrets_dir / "rooms.json").read_text())), set(self.km.ROOMS))
+
 
 
 class OldPythonTests(unittest.TestCase):

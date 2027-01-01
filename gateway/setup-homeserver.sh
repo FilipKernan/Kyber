@@ -25,11 +25,9 @@ if [[ ! -f data/homeserver.yaml ]]; then
 fi
 
 # Checked on every run: a run that died after `generate` leaves the file without it.
-up=(compose up -d)
 if ! grep -q '^federation_domain_whitelist' data/homeserver.yaml; then
   # Private server: no federation with any other homeserver.
   printf '\n# kyber: private, tailnet-only server\nfederation_domain_whitelist: []\n' >>data/homeserver.yaml
-  up+=(--force-recreate) # so a server that is already running reads it
 fi
 if ! grep -q '^rc_invites:' data/homeserver.yaml; then
   # `rooms` invites every bot into #kyber in one call; the default limit is 10.
@@ -43,15 +41,19 @@ rc_invites:
     per_second: 1
     burst_count: 100
 YAML
-  up=(compose up -d --force-recreate)
 fi
 
-docker "${up[@]}"
-for _ in $(seq 30); do
+# Recreated every time, so Synapse reads the settings even if an earlier run stopped halfway.
+docker compose up -d --force-recreate
+for _ in $(seq 120); do
   curl -fsS http://127.0.0.1:8008/health >/dev/null 2>&1 && break
   sleep 1
 done
-curl -fsS http://127.0.0.1:8008/health && echo " (synapse healthy)"
+curl -fsS http://127.0.0.1:8008/health || {
+  echo "Synapse isn't answering on :8008; see: docker logs kyber-synapse" >&2
+  exit 1
+}
+echo " (synapse healthy)"
 
 # HTTPS on the tailnet only (not Funnel), at https://$FQDN/
 tailscale serve --bg --https=443 localhost:8008

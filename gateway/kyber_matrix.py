@@ -52,8 +52,9 @@ def load_accounts(path: Path = HERE / "accounts.toml") -> list[dict]:
 
 def yaml_value(text: str, key: str) -> str | None:
     """Read a top-level scalar from homeserver.yaml without a YAML library."""
-    m = re.search(rf'^{re.escape(key)}:\s*"?([^"\n#]+?)"?\s*(#.*)?$', text, re.M)
-    return m.group(1).strip() if m else None
+    # Quoted values may hold '#' (Synapse's generated secrets do); unquoted ones end at a comment.
+    m = re.search(rf'^{re.escape(key)}:[ \t]*(?:"([^"\n]*)"|([^"\n#]+?))[ \t]*(#.*)?$', text, re.M)
+    return (m.group(1) if m.group(1) is not None else m.group(2).strip()) if m else None
 
 
 def server_name() -> str:
@@ -175,8 +176,8 @@ def cmd_rooms(_args) -> None:
             "power_level_content_override": {"users": {filip: 100}},
         }, token=owner["access_token"])
         rooms[key] = res["room_id"]
+        save_json(rooms_path, rooms)  # now, so a rerun after a later failure doesn't make it twice
         print(f"  {key}: created {res['room_id']} (accept the invite in Element)")
-    save_json(rooms_path, rooms)
 
 
 def cmd_hermes_env(args) -> None:

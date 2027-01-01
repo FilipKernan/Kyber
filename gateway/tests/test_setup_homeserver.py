@@ -29,6 +29,14 @@ ID = """
 import os, sys
 print(os.environ.get("STUB_UID", str(os.getuid())) if "-u" in sys.argv else os.getgid())
 """
+# Fails the first STUB_CURL_FAILS health checks, as a Synapse that is still starting does.
+CURL = """
+import os, sys
+count = os.environ["STUB_LOG"] + ".curl"
+n = int(open(count).read()) if os.path.exists(count) else 0
+open(count, "w").write(str(n + 1))
+sys.exit(7 if n < int(os.environ.get("STUB_CURL_FAILS", "0")) else 0)
+"""
 
 
 class SetupHomeserverTests(unittest.TestCase):
@@ -39,7 +47,7 @@ class SetupHomeserverTests(unittest.TestCase):
         shutil.copytree(HERE, self.gateway, ignore=shutil.ignore_patterns("data", "tests", ".env", "__pycache__"))
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        for name, body in (("docker", DOCKER), ("tailscale", TAILSCALE), ("curl", ""), ("id", ID)):
+        for name, body in (("docker", DOCKER), ("tailscale", TAILSCALE), ("curl", CURL), ("id", ID), ("sleep", "")):
             p = bin_dir / name
             p.write_text(f"#!{sys.executable}\n{body}")
             p.chmod(0o755)
@@ -94,7 +102,15 @@ class SetupHomeserverTests(unittest.TestCase):
         self.log.unlink()
         calls = self.setup_homeserver()
         self.assertEqual(self.yaml.read_text(), before)
-        self.assertIn("compose up -d", calls)
+        # Restarted every time, so a setting written by an interrupted run is still read.
+        self.assertIn("compose up -d --force-recreate", calls)
+
+    def test_waits_for_a_slow_synapse(self):
+        self.env["STUB_CURL_FAILS"] = "50"
+        r = subprocess.run(["bash", str(self.gateway / "setup-homeserver.sh")], text=True,
+                           capture_output=True, env=self.env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("synapse healthy", r.stdout)
 
 
 if __name__ == "__main__":
