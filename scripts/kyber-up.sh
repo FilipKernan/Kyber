@@ -10,8 +10,8 @@
 # It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
 #
 # Defaults you can override (env vars):
-#   KYBER_MODEL     Hugging Face repo:quant or a local .gguf path   (unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL)
-#   KYBER_ALIAS     model id Hermes sees                              (inkling-2-mini)
+#   KYBER_MODEL     ornith, inkling, Hugging Face repo:quant or .gguf  (ornith)
+#   KYBER_ALIAS     model id Hermes sees                (ornith-1.0-9b or inkling-2-mini)
 #   KYBER_PORT      llama-server port                                 (8080)
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
 #   KYBER_PROFILE   Hermes agent name                                 (kyber-lab)
@@ -19,16 +19,38 @@
 #   KYBER_DSPARK    1 = speculative decoding with Inkling 2 Mini's    (off)
 #                   DSpark drafter (0.5 GB more); only for that model
 #
-# The default model needs llama.cpp b12774 (v1.1.0) or newer, and about 14 GB of
-# RAM + VRAM (a 13.6 GB file).
+# ornith  = unsloth/Ornith-1.0-9B-GGUF:UD-Q4_K_XL, a 6 GB file. llama.cpp puts as
+#           many layers on the GPU as fit and keeps the rest in system RAM.
+# inkling = KYBER_MODEL=inkling: unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL, a 13.6 GB file,
+#           about 14 GB of RAM + VRAM, llama.cpp b12774 (v1.1.0) or newer.
+# A model with "Inkling" in its name gets Inkling's server settings; any other gets Ornith's.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/kyber"
 mkdir -p "$STATE"
 
-KYBER_MODEL="${KYBER_MODEL:-unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL}"
-KYBER_ALIAS="${KYBER_ALIAS:-inkling-2-mini}"
+KYBER_MODEL="${KYBER_MODEL:-ornith}"
+case "$KYBER_MODEL" in
+  ornith) KYBER_MODEL="unsloth/Ornith-1.0-9B-GGUF:UD-Q4_K_XL" ;;
+  inkling) KYBER_MODEL="unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL" ;;
+esac
+# Server settings per model. -c >= 64K, -np 1 and --jinja (tool calls) are shared, below.
+if [[ "${KYBER_MODEL,,}" == *inkling* ]]; then
+  FAMILY=inkling DEFAULT_ALIAS=inkling-2-mini SIZE="~14 GB" SETTINGS="thinking off"
+  # Thinking off and Unsloth's sampling. For a small card: --cpu-moe keeps the experts in
+  # system RAM, and --no-op-offload stops llama.cpp from putting a ~7 GB buffer on the
+  # card for them (llama.cpp #32910).
+  MODEL_FLAGS=(--chat-template-kwargs '{"reasoning_effort": "none"}'
+    -ngl 99 --cpu-moe --no-op-offload
+    --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0)
+else
+  FAMILY=ornith DEFAULT_ALIAS=ornith-1.0-9b SIZE="~6 GB" SETTINGS="q8_0 K/V cache"
+  # No -ngl: llama.cpp fits the layers to the card. The 8-bit K/V cache leaves room for
+  # more of them at 64K. Sampling is the model card's; thinking stays at its default (on).
+  MODEL_FLAGS=(-ctk q8_0 -ctv q8_0 --temp 0.6 --top-p 0.95 --top-k 20)
+fi
+KYBER_ALIAS="${KYBER_ALIAS:-$DEFAULT_ALIAS}"
 KYBER_PORT="${KYBER_PORT:-8080}"
 KYBER_CTX="${KYBER_CTX:-65536}"
 KYBER_PROFILE="${KYBER_PROFILE:-kyber-lab}"
@@ -113,6 +135,8 @@ check_served_model() {
 
 start_model() {
   say "Model server on :$KYBER_PORT"
+  [[ "$KYBER_DSPARK" != 1 || "$FAMILY" == inkling ]] ||
+    die "KYBER_DSPARK=1 works with Inkling 2 Mini only; add KYBER_MODEL=inkling or drop it"
   # What this run asks for; the drafter is part of it, so switching it needs a restart.
   local want="$KYBER_MODEL"
   [[ "$KYBER_DSPARK" == 1 ]] && want+=" +dspark"
@@ -140,19 +164,13 @@ start_model() {
     fetch_drafter
     src+=(-md "$STATE/$DRAFTER" --spec-type draft-dspark --spec-draft-n-max 3 -ngld 99)
   fi
-  # Flags: --jinja for tool calls, -c >= 64K and -np 1 for Hermes, thinking off and
-  # Unsloth's sampling for Inkling (temp 1, top-p 1, top-k 0, min-p 0).
-  # For an 8 GB card: --cpu-moe keeps the experts in system RAM, and --no-op-offload
-  # stops llama.cpp from putting a ~7 GB buffer on the card for them (llama.cpp #32910).
   nohup "$LLAMA_SERVER" "${src[@]}" \
     --alias "$KYBER_ALIAS" \
-    --jinja --chat-template-kwargs '{"reasoning_effort": "none"}' \
-    -fa auto -c "$KYBER_CTX" -np 1 -ngl 99 --cpu-moe --no-op-offload \
-    --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0 \
+    --jinja -fa auto -c "$KYBER_CTX" -np 1 "${MODEL_FLAGS[@]}" \
     --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
   echo "$want" >"$MODELFILE"
-  echo "   starting (first run downloads ~14 GB; log: $LOGFILE)"
+  echo "   starting (first run downloads $SIZE; log: $LOGFILE)"
   wait_up
   check_served_model
   RUN_MODEL="$want"
@@ -225,7 +243,7 @@ smoke() {
 
 log_row() {
   local log="$ROOT/docs/model-log.md" today; today="$(date +%F)"
-  local row="| $today | $RUN_MODEL | llama-server --jinja, thinking off, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
+  local row="| $today | $RUN_MODEL | llama-server --jinja, $SETTINGS, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
   # Replace the row this script wrote today for this model; leave hand-edited rows alone.
   python3 -I - "$log" "| $today | $RUN_MODEL |" "$row" <<'PY'
 import sys

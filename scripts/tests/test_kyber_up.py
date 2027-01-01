@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = "unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL"
+MODEL = "unsloth/Ornith-1.0-9B-GGUF:UD-Q4_K_XL"
+INKLING = "unsloth/Inkling-2-Mini-GGUF:UD-Q3_K_XL"
 
 # A llama-server that answers just enough for the script and the preflight.
 LLAMA = """
@@ -114,12 +115,12 @@ class KyberUpTests(unittest.TestCase):
     def rows(self):
         return [l for l in self.log.read_text().splitlines() if "kyber-up.sh" in l]
 
-    def test_default_run_serves_inkling_2_mini_on_an_8gb_card(self):
-        r = self.up()
+    def test_inkling_by_name_serves_with_its_own_settings(self):
+        r = self.up(KYBER_MODEL="inkling")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         args = json.loads(Path(f"{self.starts}.args").read_text())
         opt = lambda name: args[args.index(name) + 1]
-        self.assertEqual((opt("-hf"), opt("--alias")), (MODEL, "inkling-2-mini"))
+        self.assertEqual((opt("-hf"), opt("--alias")), (INKLING, "inkling-2-mini"))
         self.assertEqual(json.loads(opt("--chat-template-kwargs")), {"reasoning_effort": "none"})
         self.assertEqual((opt("--temp"), opt("--top-p"), opt("--top-k")), ("1.0", "1.0", "0"))
         self.assertNotIn("--presence-penalty", args)
@@ -129,14 +130,51 @@ class KyberUpTests(unittest.TestCase):
         self.assertNotIn("--spec-type", args)
         self.assertFalse(self.downloads.exists())
 
+    def started_with(self, **env):
+        r = self.up(**env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(Path(f"{self.starts}.args").read_text())
+
+    def assert_ornith_settings(self, args):
+        opt = lambda name: args[args.index(name) + 1]
+        self.assertEqual(opt("--alias"), "ornith-1.0-9b")
+        self.assertEqual((opt("--temp"), opt("--top-p"), opt("--top-k")), ("0.6", "0.95", "20"))
+        self.assertEqual((opt("-ctk"), opt("-ctv"), opt("-c")), ("q8_0", "q8_0", "65536"))
+        # llama.cpp picks how many layers fit on the card; Inkling's placement flags don't apply.
+        for flag in ("-ngl", "--cpu-moe", "--no-op-offload", "--chat-template-kwargs"):
+            self.assertNotIn(flag, args)
+
+    def test_ornith_is_the_default(self):
+        args = self.started_with()
+        self.assertEqual(args[args.index("-hf") + 1], MODEL)
+        self.assert_ornith_settings(args)
+
+    def test_ornith_by_name(self):
+        args = self.started_with(KYBER_MODEL="ornith")
+        self.assertEqual(args[args.index("-hf") + 1], "unsloth/Ornith-1.0-9B-GGUF:UD-Q4_K_XL")
+        self.assert_ornith_settings(args)
+
+    def test_ornith_from_a_downloaded_file(self):
+        path = str(self.tmp / "Ornith-1.0-9B-UD-Q4_K_XL.gguf")
+        args = self.started_with(KYBER_MODEL=path)
+        self.assertEqual(args[args.index("-m") + 1], path)
+        self.assert_ornith_settings(args)
+
+    def test_dspark_is_refused_for_ornith(self):
+        r = self.up(KYBER_MODEL="ornith", KYBER_DSPARK="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Inkling 2 Mini only", r.stderr)
+        self.assertFalse(self.starts.exists())
+
     def test_usage_shows_the_whole_header(self):
         r = self.up("help")
         self.assertIn("only for that model", r.stdout)
-        self.assertIn("13.6 GB file", r.stdout)
+        self.assertIn("6 GB file", r.stdout)
+        self.assertIn("KYBER_MODEL=inkling", r.stdout)
         self.assertNotIn("set -euo", r.stdout)
 
     def test_dspark_adds_the_drafter(self):
-        r = self.up(KYBER_DSPARK="1")
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         args = json.loads(Path(f"{self.starts}.args").read_text())
         opt = lambda name: args[args.index(name) + 1]
@@ -148,24 +186,24 @@ class KyberUpTests(unittest.TestCase):
         self.assertIn("+dspark", self.rows()[0])
 
     def test_dspark_drafter_is_downloaded_once(self):
-        self.up(KYBER_DSPARK="1")
+        self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.up("stop")
-        r = self.up(KYBER_DSPARK="1")
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.downloads.read_text().split()), 1)
 
     def test_failed_drafter_download_starts_nothing(self):
-        r = self.up(KYBER_DSPARK="1", STUB_DOWNLOAD_EXIT="22")
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1", STUB_DOWNLOAD_EXIT="22")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("drafter", r.stderr)
         self.assertFalse(self.starts.exists())
         # The half file isn't taken for a finished one on the next run.
-        self.assertEqual(self.up(KYBER_DSPARK="1").returncode, 0)
+        self.assertEqual(self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1").returncode, 0)
         self.assertEqual(len(self.downloads.read_text().split()), 2)
 
     def test_turning_dspark_on_while_ours_is_running_stops_the_run(self):
-        self.assertEqual(self.up().returncode, 0)
-        r = self.up(KYBER_DSPARK="1")
+        self.assertEqual(self.up(KYBER_MODEL="inkling").returncode, 0)
+        r = self.up(KYBER_MODEL="inkling", KYBER_DSPARK="1")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("already running", r.stderr)
 
