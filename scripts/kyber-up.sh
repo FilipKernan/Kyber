@@ -184,21 +184,42 @@ hermes_agent() {
   hermes -p "$KYBER_PROFILE" doctor 2>&1 | sed 's/^/   /' || warn "doctor reported problems (above)"
 }
 
+# One smoke prompt, run in folder $1 with toolsets $2. Sets OUT, RC (124 = timed out) and TOOK.
+ask() {
+  local start=$SECONDS
+  RC=0
+  OUT="$(cd "$1" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t "$2" -q "$3" 2>&1)" || RC=$?
+  TOOK=$((SECONDS - start))
+}
+
+# After a failed smoke test: show the output, keep the session, and say what went wrong.
+explain() {
+  local id file="$STATE/smoke-$1.jsonl"
+  tail -8 <<<"$OUT" | sed 's/^/        /'
+  rm -f "$file"
+  id="$(sed -n 's/^session_id: *\([^ ]*\).*/\1/p' <<<"$OUT" | tail -1)"
+  if [[ -n "$id" ]]; then
+    timeout 60 hermes -p "$KYBER_PROFILE" sessions export "$file" --session-id "$id" >/dev/null 2>&1 || true
+  fi
+  python3 -I "$ROOT/scripts/smoke_diagnose.py" "$RC" "$TOOK" "$file" | sed 's/^/        /'
+  if [[ -s "$file" ]]; then echo "        full session (has your system prompt): $file"
+  else echo "        no session saved; find it with: hermes -p $KYBER_PROFILE sessions list --all"; fi
+}
+
 smoke() {
   say "Smoke tests"
   local dir; dir="$(mktemp -d)"
   head -c 2000 /dev/zero >"$dir/notes.txt"
   head -c 200000 /dev/zero >"$dir/big-one.log"
   head -c 50000 /dev/zero >"$dir/data.csv"
-  local a b
-  a="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t file \
-       -q "List the files in this folder and tell me which one is largest. Reply with only that file's name." 2>&1 || true)"
+  ask "$dir" file "List the files in this folder and tell me which one is largest. Reply with only that file's name."
+  local a="$OUT"
   if grep -qF "big-one.log" <<<"$a" && ! grep -qE 'notes\.txt|data\.csv' <<<"$a"; then SMOKE1=pass; ok "file tool: found the largest file"
-  else SMOKE1=fail; warn "file tool: the answer didn't name big-one.log alone"; echo "$a" | tail -8 | sed 's/^/        /'; fi
-  b="$(cd "$dir" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t file,terminal \
-       -q "Run 'uname -a' and tell me the kernel version." 2>&1 || true)"
+  else SMOKE1=fail; warn "file tool: the answer didn't name big-one.log alone"; explain file; fi
+  ask "$dir" file,terminal "Run 'uname -a' and tell me the kernel version."
+  local b="$OUT"
   if grep -qF "$(uname -r | cut -d- -f1)" <<<"$b"; then SMOKE2=pass; ok "terminal tool: reported the kernel"
-  else SMOKE2=fail; warn "terminal tool: kernel version not in the answer"; echo "$b" | tail -8 | sed 's/^/        /'; fi
+  else SMOKE2=fail; warn "terminal tool: kernel version not in the answer"; explain terminal; fi
   rm -rf "$dir"
 }
 

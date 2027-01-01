@@ -40,10 +40,17 @@ http.server.HTTPServer(("127.0.0.1", int(opt("--port"))), H).serve_forever()
 """
 
 HERMES = """
-import os, sys
+import json, os, sys
 a = " ".join(sys.argv[1:])
-if "largest" in a: print(os.environ.get("STUB_FILE_ANSWER", "big-one.log"))
-elif "uname" in a: print(os.environ.get("STUB_KERNEL_ANSWER", os.uname().release))
+if "sessions export" in a:
+    sid = sys.argv[sys.argv.index("--session-id") + 1]
+    with open(sys.argv[sys.argv.index("export") + 1], "w") as f:
+        json.dump({"id": sid, "messages": [{"role": "assistant", "content": "", "finish_reason": "stop"}]}, f)
+elif "largest" in a: print(os.environ.get("STUB_FILE_ANSWER", "big-one.log"))
+elif "uname" in a:
+    print(os.environ.get("STUB_KERNEL_ANSWER", os.uname().release))
+    print("\\nsession_id: sess-42", file=sys.stderr)
+    sys.exit(int(os.environ.get("STUB_KERNEL_EXIT", "0")))
 """
 
 CARGO = """
@@ -177,6 +184,19 @@ class KyberUpTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertNotIn("Step 1 done", r.stdout)
         self.assertIn("terminal: fail", self.rows()[0])
+
+    def test_failed_smoke_test_exports_the_session_and_says_why(self):
+        r = self.up(STUB_KERNEL_ANSWER="")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no tool call and no reply", r.stdout)
+        saved = self.tmp / "state" / "kyber" / "smoke-terminal.jsonl"
+        self.assertEqual(json.loads(saved.read_text())["id"], "sess-42")
+        self.assertIn(str(saved), r.stdout)
+
+    def test_smoke_test_timeout_is_reported_as_one(self):
+        r = self.up(STUB_KERNEL_ANSWER="", STUB_KERNEL_EXIT="124")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("timed out after", r.stdout)
 
     def test_rerun_replaces_todays_row(self):
         self.up(STUB_KERNEL_ANSWER="no")
