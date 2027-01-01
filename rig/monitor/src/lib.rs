@@ -270,13 +270,14 @@ pub fn parse_nvcc_version(text: &str) -> Option<String> {
 // --------------------------------------------------------------------------- collectors
 
 /// Run a command with a time limit, optionally feeding stdin. Returns (exit ok, stdout).
-fn run_cmd(argv: &[String], stdin: Option<&str>, timeout: Duration) -> anyhow::Result<(bool, String)> {
+/// `stderr` says where the command's error output goes.
+fn run_cmd(argv: &[String], stdin: Option<&str>, timeout: Duration, stderr: Stdio) -> anyhow::Result<(bool, String)> {
     let (prog, args) = argv.split_first().context("empty command")?;
     let mut child = Command::new(prog)
         .args(args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .with_context(|| format!("can't run {prog}"))?;
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
@@ -346,7 +347,7 @@ pub fn collect(cfg: &Config) -> Snapshot {
         format!("--query-gpu={}", SMI_FIELDS.join(",")),
         "--format=csv,noheader,nounits".into(),
     ];
-    match run_cmd(&smi, None, Duration::from_secs(20)) {
+    match run_cmd(&smi, None, Duration::from_secs(20), Stdio::null()) {
         Ok((true, out)) => snap.gpus = parse_smi_csv(&out),
         Ok((false, _)) => snap.errors.push("nvidia-smi failed: non-zero exit".into()),
         Err(e) => snap.errors.push(format!("nvidia-smi failed: {e:#}")),
@@ -366,7 +367,8 @@ pub fn collect(cfg: &Config) -> Snapshot {
     }
 
     if !cfg.pins.cuda_toolkit.is_empty() {
-        match run_cmd(&["nvcc".into(), "--version".into()], None, Duration::from_secs(10)) {
+        let nvcc = ["nvcc".into(), "--version".into()];
+        match run_cmd(&nvcc, None, Duration::from_secs(10), Stdio::null()) {
             Ok((_, out)) => snap.cuda_toolkit = parse_nvcc_version(&out),
             Err(_) => snap.errors.push("nvcc not found".into()),
         }
@@ -534,11 +536,27 @@ pub fn check(snap: &Snapshot, cfg: &Config) -> Vec<Alert> {
 
 // --------------------------------------------------------------------------- de-dup + sinks
 
+/// Readings that move from pass to pass. Their message carries the number, so only a change
+/// of level counts as news; otherwise one degree of jitter would send again.
+fn is_reading(key: &str) -> bool {
+    key.starts_with("disk:")
+        || key.starts_with("collector:")
+        || [":temp", ":hbm", ":vram", ":pciegen"].iter().any(|s| key.ends_with(s))
+}
+
+fn level_of(state_value: &str) -> &str {
+    state_value.split('|').next().unwrap_or_default()
+}
+
 /// Return (new or changed alerts, keys that cleared). `active` maps key -> last `level|message`.
 pub fn diff_alerts(active: &BTreeMap<String, String>, current: &[Alert]) -> (Vec<Alert>, Vec<String>) {
     let fired = current
         .iter()
-        .filter(|a| active.get(&a.key) != Some(&a.state_value()))
+        .filter(|a| match active.get(&a.key) {
+            None => true,
+            Some(old) if is_reading(&a.key) => level_of(old) != a.level.as_str(),
+            Some(old) => *old != a.state_value(),
+        })
         .cloned()
         .collect();
     let cleared = active
@@ -547,6 +565,39 @@ pub fn diff_alerts(active: &BTreeMap<String, String>, current: &[Alert]) -> (Vec
         .cloned()
         .collect();
     (fired, cleared)
+}
+
+/// True when this pass couldn't look at what `key` is about, so its absence from the
+/// current alerts says nothing about whether the problem went away.
+fn unseen(key: &str, snap: &Snapshot, cfg: &Config) -> bool {
+    let smi_failed = snap.errors.iter().any(|e| e.starts_with("nvidia-smi"));
+    if key == "gpu:count" {
+        return smi_failed;
+    }
+    if key == "pin:driver" {
+        return !cfg.pins.driver.is_empty() && snap.gpus.is_empty();
+    }
+    if key == "pin:cuda" {
+        return !cfg.pins.cuda_toolkit.is_empty() && snap.cuda_toolkit.is_none();
+    }
+    if key.starts_with("endpoint:model:") {
+        return !cfg.endpoint.base_url.is_empty() && snap.models.is_none();
+    }
+    if let Some(mount) = key.strip_prefix("disk:") {
+        return cfg.disk.mounts.iter().any(|m| m == mount) && !snap.disks.contains_key(mount);
+    }
+    let gpu = key
+        .strip_prefix("gpu")
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(index, _)| index.parse::<u32>().ok());
+    match gpu {
+        // A GPU that dropped off the bus is missing, not fixed.
+        Some(index) => {
+            let all_present = cfg.gpu.expected_count.is_some_and(|n| snap.gpus.len() >= n);
+            !snap.gpus.iter().any(|g| g.index == index) && !all_present
+        }
+        None => false,
+    }
 }
 
 pub fn format_message(fired: &[Alert], cleared: &[String], host: &str) -> String {
@@ -565,19 +616,28 @@ pub fn format_message(fired: &[Alert], cleared: &[String], host: &str) -> String
     lines.join("\n")
 }
 
-pub fn send(message: &str, cfg: &Config, dry_run: bool, out: &mut impl Write) -> anyhow::Result<()> {
+/// Print the message and hand it to the alert command. False means the command didn't take it.
+pub fn send(message: &str, cfg: &Config, dry_run: bool, out: &mut impl Write) -> anyhow::Result<bool> {
     writeln!(out, "{message}")?;
     out.flush()?;
     if dry_run || cfg.alerts.command.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     // e.g. ["kyber-matrix", "send", "--room", "ops"]; message goes on stdin.
-    match run_cmd(&cfg.alerts.command, Some(message), Duration::from_secs(30)) {
-        Ok((true, _)) => {}
-        Ok((false, _)) => eprintln!("alert command failed: non-zero exit"),
-        Err(e) => eprintln!("alert command failed: {e:#}"),
+    let command = &cfg.alerts.command;
+    match run_cmd(command, Some(message), Duration::from_secs(30), Stdio::inherit()) {
+        Ok((ok, output)) => {
+            out.write_all(output.as_bytes())?;
+            if !ok {
+                eprintln!("alert command failed: non-zero exit");
+            }
+            Ok(ok)
+        }
+        Err(e) => {
+            eprintln!("alert command failed: {e:#}");
+            Ok(false)
+        }
     }
-    Ok(())
 }
 
 // --------------------------------------------------------------------------- one pass
@@ -597,15 +657,22 @@ pub fn evaluate(
         BTreeMap::new()
     };
     let alerts = check(snap, cfg);
-    let (fired, cleared) = diff_alerts(&active, &alerts);
+    let (fired, mut cleared) = diff_alerts(&active, &alerts);
+    let kept: Vec<String> = cleared.iter().filter(|k| unseen(k, snap, cfg)).cloned().collect();
+    cleared.retain(|k| !kept.contains(k));
+    let mut delivered = true;
     if !fired.is_empty() || !cleared.is_empty() {
-        send(&format_message(&fired, &cleared, &cfg.host), cfg, dry_run, out)?;
+        delivered = send(&format_message(&fired, &cleared, &cfg.host), cfg, dry_run, out)?;
     }
-    if !dry_run {
+    // After a failed send the old state stays, so the next pass says it all again.
+    if !dry_run && delivered {
         if let Some(dir) = state_path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let now: BTreeMap<&str, String> = alerts.iter().map(|a| (a.key.as_str(), a.state_value())).collect();
+        let mut now: BTreeMap<&str, String> = alerts.iter().map(|a| (a.key.as_str(), a.state_value())).collect();
+        for key in &kept {
+            now.insert(key, active[key].clone());
+        }
         std::fs::write(state_path, serde_json::to_string(&now)?)?;
     }
     Ok(if alerts.iter().any(|a| a.level == Level::Crit) {

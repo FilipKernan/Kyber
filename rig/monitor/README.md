@@ -2,6 +2,10 @@
 
 Plain checks in Rust, no LLM. One pass = collect → check → alert only on **new, escalated or cleared** problems.
 
+- A reading that moves (temperature, VRAM, disk) sends again only when its level changes. ECC counts send again when they rise.
+- A failed alert command is retried on the next pass.
+- If a check can't be read (`nvidia-smi` fails, a GPU drops off the bus), its earlier alerts stay open instead of showing as cleared.
+
 ```mermaid
 flowchart LR
   smi[nvidia-smi] --> C{checks}

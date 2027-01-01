@@ -221,3 +221,124 @@ fn python_era_state_file_still_reads() {
     let printed = String::from_utf8(out).unwrap();
     assert!(!printed.contains("core 86"), "{printed}");
 }
+
+/// One pass over a hand-built snapshot; returns what it printed.
+fn pass(s: &Snapshot, c: &Config, state: &std::path::Path) -> String {
+    let mut out = Vec::new();
+    evaluate(s, c, state, false, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+fn gpu_line(index: u32, temp: u32, ecc_uncorrected: u32) -> String {
+    format!("{index}, V100, {temp}, 50, 100, 32768, 3, 16, 0, {ecc_uncorrected}, 550.54.15\n")
+}
+
+fn gpus(lines: &str) -> Snapshot {
+    Snapshot {
+        gpus: parse_smi_csv(lines),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn failed_delivery_is_retried() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("s.json");
+    let hot = gpus(&gpu_line(0, 90, 0));
+    let down: Config = toml::from_str("[alerts]\ncommand = [\"false\"]").unwrap();
+    let up: Config = toml::from_str("[alerts]\ncommand = [\"true\"]").unwrap();
+    assert!(pass(&hot, &down, &state).contains("core 90"));
+    assert!(pass(&hot, &up, &state).contains("core 90"), "lost after a failed send");
+    assert_eq!(pass(&hot, &up, &state), "");
+}
+
+#[test]
+fn a_moving_reading_does_not_resend_but_a_level_change_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("s.json");
+    let c: Config = toml::from_str("").unwrap();
+    assert!(pass(&gpus(&gpu_line(0, 86, 0)), &c, &state).contains("core 86"));
+    assert_eq!(pass(&gpus(&gpu_line(0, 87, 0)), &c, &state), "");
+    assert!(pass(&gpus(&gpu_line(0, 82, 0)), &c, &state).contains("core 82"));
+}
+
+#[test]
+fn more_ecc_errors_resend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("s.json");
+    let c: Config = toml::from_str("").unwrap();
+    pass(&gpus(&gpu_line(0, 40, 1)), &c, &state);
+    assert!(pass(&gpus(&gpu_line(0, 40, 9)), &c, &state).contains("9 uncorrected"));
+}
+
+#[test]
+fn a_failed_nvidia_smi_clears_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("s.json");
+    let c: Config = toml::from_str("[pins]\ndriver = \"1.0\"").unwrap();
+    let hot = gpus(&gpu_line(0, 90, 0));
+    pass(&hot, &c, &state);
+    let blind = Snapshot {
+        errors: vec!["nvidia-smi failed: non-zero exit".into()],
+        ..Default::default()
+    };
+    assert!(!pass(&blind, &c, &state).contains("cleared"));
+    // Still hot when it comes back: nothing new to say about the GPU.
+    let back = pass(&hot, &c, &state);
+    assert!(!back.contains("core 90") && !back.contains("pinned"), "{back}");
+}
+
+#[test]
+fn a_vanished_gpu_keeps_its_alerts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("s.json");
+    let c: Config = toml::from_str("[gpu]\nexpected_count = 2").unwrap();
+    pass(&gpus(&(gpu_line(0, 40, 0) + &gpu_line(1, 90, 0))), &c, &state);
+    let printed = pass(&gpus(&gpu_line(0, 40, 0)), &c, &state);
+    assert!(printed.contains("1 GPUs visible"), "{printed}");
+    assert!(!printed.contains("cleared"), "{printed}");
+}
+
+#[test]
+fn unreadable_checks_clear_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("s.json");
+    let c: Config = toml::from_str(
+        "[disk]\nmounts = [\"/models\"]\n[pins]\ncuda_toolkit = \"12.9\"\n[endpoint]\nbase_url = \"http://x/v1\"\nexpected_models = [\"m\"]",
+    )
+    .unwrap();
+    let bad = Snapshot {
+        disks: BTreeMap::from([("/models".into(), 1.0)]),
+        models: Some(vec![]),
+        cuda_toolkit: Some("13.0".into()),
+        ..Default::default()
+    };
+    pass(&bad, &c, &state);
+    let blind = Snapshot {
+        errors: vec!["disk /models: EIO".into(), "nvcc not found".into()],
+        ..Default::default()
+    };
+    let printed = pass(&blind, &c, &state);
+    assert!(!printed.contains("cleared"), "{printed}");
+}
+
+#[test]
+fn the_alert_commands_error_is_shown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("c.toml");
+    std::fs::write(
+        &config,
+        "nvidia_smi = \"/nonexistent\"\n[disk]\nmounts = []\n\
+         [alerts]\ncommand = [\"sh\", \"-c\", \"echo synapse refused >&2; exit 1\"]\n",
+    )
+    .unwrap();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_kyber-monitor"))
+        .args(["--once", "--config"])
+        .arg(&config)
+        .arg("--state")
+        .arg(tmp.path().join("s.json"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(err.contains("synapse refused"), "{err}");
+}
