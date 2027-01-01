@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 use ureq::Agent;
 
-use super::{Citation, Paper, PaperStore, citing, merge_citations, newest, normalize_tags, now, paper_id_for, rank};
+use super::{Citation, Paper, PaperStore, merge_citations, newest, normalize_tags, now, paper_id_for, rank};
 
 const FENCE: &str = "```kyber-paper\n";
 const PAGE: usize = 200;
@@ -312,9 +312,9 @@ impl PaperStore for SurfSenseStore {
         Ok(Some(paper))
     }
 
-    fn cited_by(&self, id: &str) -> Result<Vec<Paper>> {
+    fn all(&self) -> Result<Vec<Paper>> {
         let mut cache = self.lock();
         self.refresh(&mut cache)?;
-        Ok(citing(Self::papers(&cache), id))
+        Ok(Self::papers(&cache))
     }
 }

@@ -13,7 +13,7 @@ use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Citation, CitationIn, Paper, PaperRef, PaperStore};
+use super::{Citation, CitationIn, Paper, PaperRef, PaperStore, citation_view};
 
 const INSTRUCTIONS: &str = "Kyber's paper store. Search before adding; add_paper never overwrites. \
 Record what a paper cites with add_citations (or cites on add_paper); get_citations shows a paper's \
@@ -123,30 +123,20 @@ impl PapersServer {
     }
 
     async fn citations(&self, id: String) -> Answer<Citations> {
-        let found = self
-            .with_store(move |s| {
-                let Some(paper) = s.get(&id)? else {
-                    return Ok(Err(not_found(&id)));
-                };
-                let cites = paper
-                    .cites
-                    .iter()
-                    .map(|c| {
-                        Ok(CitedPaper {
-                            citation: c.clone(),
-                            in_store: s.get(&c.id)?.is_some(),
-                        })
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-                let cited_by = s.cited_by(&paper.id)?.iter().map(Paper::short).collect();
-                Ok(Ok(Citations {
-                    paper: paper.short(),
-                    cites,
-                    cited_by,
-                }))
-            })
-            .await??;
-        Ok(Json(found))
+        let missing = not_found(&id);
+        let view = self
+            .with_store(move |s| Ok(citation_view(s.all()?, &id)))
+            .await?
+            .ok_or(missing)?;
+        Ok(Json(Citations {
+            paper: view.paper.short(),
+            cites: view
+                .cites
+                .into_iter()
+                .map(|(citation, in_store)| CitedPaper { citation, in_store })
+                .collect(),
+            cited_by: view.cited_by.iter().map(Paper::short).collect(),
+        }))
     }
 
     /// Run a store call off the async runtime (the SurfSense store blocks on HTTP).
@@ -203,7 +193,8 @@ impl PapersServer {
         }))
     }
 
-    #[tool(description = "Add a paper. Leaves an existing paper with the same id unchanged.")]
+    #[tool(description = "Add a paper. An existing paper with the same id keeps its details; \
+only new references in `cites` are added to it.")]
     async fn add_paper(&self, Parameters(a): Parameters<AddArgs>) -> Answer<Added> {
         let cites = resolve(&a.cites)?;
         let paper = Paper {
@@ -216,7 +207,16 @@ impl PapersServer {
             added_by: a.added_by,
             ..Paper::new(&a.title)
         };
-        let (paper, created) = self.with_store(move |s| s.add(paper)).await?;
+        let (paper, created) = self
+            .with_store(move |s| {
+                let cites = paper.cites.clone();
+                let (stored, created) = s.add(paper)?;
+                if !created && !cites.is_empty() {
+                    s.add_citations(&stored.id, &cites)?;
+                }
+                Ok((stored, created))
+            })
+            .await?;
         Ok(Json(Added {
             created,
             paper: paper.short(),

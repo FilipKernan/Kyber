@@ -39,7 +39,8 @@ flowchart LR
 Each paper has a `cites` list: its reference list, one entry per cited paper with an `id`,
 title, URL and year. The cited paper doesn't have to be in the store. Its `id` is the one it
 has or would get there (the arXiv id when the URL has one), so the link resolves once someone
-files it.
+files it. Printed reference lists often have no link, so a reference also matches a stored paper
+by title (ignoring case and punctuation, years at most one apart, never two different arXiv ids).
 
 | Tool | Who | What |
 |---|---|---|
