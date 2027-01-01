@@ -1,0 +1,167 @@
+"""Tests for scripts/kyber-up.sh, run against stub hermes, llama-server and cargo. Offline."""
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+MODEL = "unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL"
+
+# A llama-server that answers just enough for the script and the preflight.
+LLAMA = """
+import json, os, sys, time, http.server
+args = sys.argv[1:]
+def opt(name): return args[args.index(name) + 1]
+with open(os.environ["STUB_STARTS"], "a") as f: f.write("start\\n")
+time.sleep(float(os.environ.get("STUB_LOAD_SECONDS", "0")))
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, o):
+        b = json.dumps(o).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path == "/props": return self.out({"default_generation_settings": {"n_ctx": 65536}})
+        self.out({"data": [{"id": os.environ.get("STUB_MODEL_ID") or opt("--alias")}]})
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.out({"choices": [{"message": {"tool_calls": [{"function": {"name": "get_weather"}}]}}],
+                  "timings": {"predicted_per_second": 10}})
+http.server.HTTPServer(("127.0.0.1", int(opt("--port"))), H).serve_forever()
+"""
+
+HERMES = """
+import os, sys
+a = " ".join(sys.argv[1:])
+if "largest" in a: print(os.environ.get("STUB_FILE_ANSWER", "big-one.log"))
+elif "uname" in a: print(os.environ.get("STUB_KERNEL_ANSWER", os.uname().release))
+"""
+
+CARGO = """
+print("PASS  structured tool calls 5/5")
+print("\\nReady for Hermes.")
+"""
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class KyberUpTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "repo"
+        shutil.copytree(REPO / "scripts", self.root / "scripts", ignore=shutil.ignore_patterns("tests"))
+        shutil.copytree(REPO / "hermes", self.root / "hermes", ignore=shutil.ignore_patterns("target"))
+        (self.root / "docs").mkdir()
+        self.log = self.root / "docs" / "model-log.md"
+        self.log.write_text("| Date | Model |\n|---|---|\n")
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO)):
+            p = bin_dir / name
+            p.write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
+            p.chmod(0o755)
+        self.port = free_port()
+        self.starts = self.tmp / "starts"
+        self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                        HOME=str(self.tmp), XDG_STATE_HOME=str(self.tmp / "state"),
+                        KYBER_PORT=str(self.port), STUB_STARTS=str(self.starts),
+                        no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
+        for k in ("KYBER_MODEL", "KYBER_ALIAS", "KYBER_PROFILE", "LLAMA_SERVER"):
+            self.env.pop(k, None)
+        self.addCleanup(self.kill_servers)
+
+    def kill_servers(self):
+        subprocess.run(["pkill", "-f", f"llama-server .*--port {self.port}"], check=False)
+
+    def up(self, cmd="desktop", **env):
+        return subprocess.run(["bash", str(self.root / "scripts" / "kyber-up.sh"), cmd], text=True,
+                              capture_output=True, env=dict(self.env, **env), timeout=90)
+
+    def rows(self):
+        return [l for l in self.log.read_text().splitlines() if "kyber-up.sh" in l]
+
+    def test_all_passing_run_succeeds(self):
+        r = self.up()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Step 1 done", r.stdout)
+        self.assertIn("file: pass, terminal: pass", self.rows()[0])
+
+    def test_wrong_file_named_as_largest_fails(self):
+        r = self.up(STUB_FILE_ANSWER="notes.txt, big-one.log, data.csv. The largest is notes.txt.")
+        self.assertIn("file: fail", self.rows()[0], r.stdout)
+
+    def test_failed_smoke_test_is_not_done(self):
+        r = self.up(STUB_KERNEL_ANSWER="I could not run it.")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Step 1 done", r.stdout)
+        self.assertIn("terminal: fail", self.rows()[0])
+
+    def test_rerun_replaces_todays_row(self):
+        self.up(STUB_KERNEL_ANSWER="no")
+        self.up()
+        self.assertEqual(len(self.rows()), 1)
+        self.assertIn("terminal: pass", self.rows()[0])
+
+    def test_someone_elses_model_on_the_port_stops_the_run(self):
+        server = subprocess.Popen([str(self.tmp / "bin" / "llama-server"), "--alias", "other-model",
+                                   "--port", str(self.port)], env=self.env)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        time.sleep(1)
+        r = self.up()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("other-model", r.stdout + r.stderr)
+        self.assertEqual(self.rows(), [])
+
+    def test_changed_model_while_ours_is_running_stops_the_run(self):
+        self.assertEqual(self.up().returncode, 0)
+        r = self.up(KYBER_MODEL="someone/else:Q4")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(MODEL, r.stdout + r.stderr)
+
+    def test_stop_leaves_an_unrelated_process_with_a_stale_pid(self):
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        state = self.tmp / "state" / "kyber"
+        state.mkdir(parents=True)
+        (state / "llama-server.pid").write_text(str(other.pid))
+        self.up("stop")
+        time.sleep(0.5)
+        self.assertIsNone(other.poll(), "stop killed a process it didn't start")
+
+    def test_stop_stops_our_server(self):
+        self.assertEqual(self.up().returncode, 0)
+        r = self.up("stop")
+        self.assertIn("stopped llama-server", r.stdout)
+
+    def test_rerun_while_the_model_loads_does_not_start_a_second_server(self):
+        env = dict(self.env, STUB_LOAD_SECONDS="6")
+        first = subprocess.Popen(["bash", str(self.root / "scripts" / "kyber-up.sh"), "desktop"], env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(50):
+            if self.starts.exists():
+                break
+            time.sleep(0.1)
+        os.killpg(first.pid, signal.SIGINT)  # Ctrl-C during the download
+        first.wait()
+        r = self.up()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.starts.read_text().count("start"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
