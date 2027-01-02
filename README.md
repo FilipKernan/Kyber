@@ -25,6 +25,7 @@ flowchart TB
 ./scripts/kyber-up.sh mcp       # step 3: browser, paper store, MCP gateway; lab opens an arXiv page
 ./scripts/kyber-up.sh scout     # Scout joins Matrix and files one paper
 ./scripts/kyber-up.sh pi        # one tiny task through Pi; re-run after each stage
+./scripts/kyber-models.sh       # after step 1: kyber-daily / heavy / overnight
 ```
 
 All are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
@@ -48,6 +49,7 @@ All are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber
 docs/        spec, open choices, model log
 hermes/      step 1: serve a model, preflight it, create the kyber-lab Hermes agent
 pi/          ICM stage-folder template, zones example, Pi models.json example
+models/      fixed model names: roster.yaml, proxy, setup and check
 rig/monitor/ GPU/HBM/ECC/PCIe/disk/pin/model checks, alert de-dup, tests
 gateway/ mcp/ bots/ router/   later steps (READMEs only)
 ```
