@@ -125,8 +125,8 @@ All experts stay in VRAM at every quant. PCIe cards, issue #31:
 - **When to use Flash-Next:** it leads Qwen4-35B on Terminal-Bench and FrontierCode, but trails on DeepSWE and AutomationBench. Qwen4 is the default; Flash-Next is for hard terminal-style work.
 - **Zeta:** try it in the spare VRAM beside Qwen4. It has no room during Flash-Next or DeepSeek, so it pauses or runs on the desktop's 3070 Ti.
 
-### Open decision: Flash-Next's n-gram table
-Your rule is Q8_0 tables only. The sFNX README lists the table at 28.8 GB for the Q4 build and 54.4 GB for Q8_0, so **the Q4 build's table is below Q8**. In phase 3, check whether sFNX accepts the Q8_0 table with Q4 weights. If not, either allow an exception or use an engine that does.
+### Decided: Flash-Next's n-gram table
+**2027-01-02: it may go below Q8 if sFNX needs it.** The sFNX README lists the table at 28.8 GB for the Q4 build (below Q8) and 54.4 GB for Q8_0. In phase 3, use the Q8_0 table with Q4 weights if sFNX accepts it; if not, use the Q4 build's table.
 
 Qwen4 looks fine: its table is 22.3 GB in all three quants, which matches Q8 size. Confirm it in the GGUF metadata.
 
@@ -136,7 +136,7 @@ Qwen4 looks fine: its table is 22.3 GB in all three quants, which matches Q8 siz
 - **Point update, same architecture:** swap after the Hermes tool-call suite (through forge) and a few prompts against the previous version.
 - **New architecture or family:** run the Volta checks first and keep the previous model as fallback until it passes.
 - **Quant floor:** Q4 for all weights, **except DeepSeek V4.x Flash**, where Unsloth Dynamic Q1/Q2 are allowed (Dec 20, 2026). Non-Unsloth Q1/Q2 still break the floor.
-- **Tables:** Q8_0 Engram/n-gram tables, whatever the main-weight quant.
+- **Tables:** Q8_0 Engram/n-gram tables, whatever the main-weight quant. **Except Flash-Next's n-gram table on sFNX**, which may go below Q8 if needed (2027-01-02).
 - **Pin it:** `roster.yaml` records the repo, revision, quant file and engine commit per slot.
 - **Release watch:** the monitoring script polls Hugging Face (Qwen, DeepSeek, Zeta, Unsloth) and the sFNX repo, and sends a Matrix alert.
 
@@ -251,7 +251,7 @@ Decide from the logs. It would put all of Flash-Next in VRAM, which is the setup
 
 ## 9. Open items
 1. Do direct card-to-card copies work on our SXM2 adapters? (Phase 1, blocks sFNX)
-2. Can sFNX use a Q8_0 n-gram table with Flash-Next Q4 weights? (Phase 3)
+2. Can sFNX use a Q8_0 n-gram table with Flash-Next Q4 weights? If not, its smaller table is allowed. (Phase 3)
 3. How fast is DeepSeek UD-Q2_K_XL on two V100s with NVMe? (Phase 4)
 4. Does Zeta fit beside Qwen4 without slowing it?
 5. Third V100: decide from the logs.

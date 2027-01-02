@@ -306,3 +306,16 @@ fn mcp_tools() {
     names.sort();
     assert_eq!(names, ["list_tasks", "show_task"]);
 }
+
+#[test]
+fn a_new_task_asks_for_the_daily_model_name() {
+    let fx = Fx::new();
+    fx.ok(&["new", "1", "T", "R", "--repo", &fx.repo.to_string_lossy()]);
+    let shown = std::fs::read_dir(fx.root.join("tasks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let context = std::fs::read_to_string(shown.path().join("CONTEXT.md")).unwrap();
+    assert!(context.contains("| Model | kyber-daily "), "{context}");
+}

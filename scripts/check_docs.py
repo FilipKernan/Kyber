@@ -63,7 +63,10 @@ def check_links(doc, rel, prose):
 
 def check_commands(root, doc, rel, code, bins):
     up = root / "scripts/kyber-up.sh"
-    subcommands = set(re.findall(r"^\s+([a-z]+)\)", up.read_text(encoding="utf-8"), re.M)) if up.exists() else set()
+    script = up.read_text(encoding="utf-8") if up.exists() else ""
+    # Most are `case` arms; one that has to run before the settings are read is an `if` on $1.
+    subcommands = set(re.findall(r"^\s+([a-z]+)\)", script, re.M))
+    subcommands |= set(re.findall(r'\$\{1:-\}" == ([a-z]+) ', script))
     for line in code:
         words = line.strip().removeprefix("$ ").split()
         if not words:

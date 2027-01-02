@@ -90,6 +90,11 @@ class CheckDocsTests(Base):
         self.write("pi/README.md", "```bash\n./scripts/kyber-up.sh desktop\n./scripts/kyber-up.sh fly\n```\n")
         self.assertEqual(self.problems(), "pi/README.md: kyber-up.sh has no subcommand 'fly'")
 
+    def test_subcommand_dispatched_before_the_case_is_known(self):
+        self.write("scripts/kyber-up.sh", 'if [[ "${1:-}" == service ]]; then exec x; fi\ncase "$1" in\n  stop) b ;;\nesac\n')
+        self.write("pi/README.md", "```bash\n./scripts/kyber-up.sh service\n```\n")
+        self.assertEqual(self.problems(), "")
+
     def test_status_says_not_started_but_folder_has_code(self):
         self.write("later/main.py", "")
         self.assertEqual(self.problems(), "README.md: says 'Not started' for later/, which has code")

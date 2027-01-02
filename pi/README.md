@@ -29,7 +29,7 @@ flowchart LR
 | `icm/template/` | Stage folders `01_brief` … `05_merge`, each with a `CONTEXT.md` contract and an `out.md` |
 | `icm/new-task.sh` | Folder only, no worktree. Kept for quick dry runs; the runner replaces it |
 | `zones.example.yaml` | Own vs delegate paths; copy into each code repo as `zones.yaml` |
-| `models.example.json` | Points Pi at the step 1 endpoint; merge into `~/.pi/agent/models.json` |
+| `models.example.json` | Points Pi at the [fixed model names](../models/README.md); `scripts/kyber-models.sh` writes this into `~/.pi/agent/models.json` |
 
 ## A task, start to finish
 

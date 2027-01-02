@@ -22,7 +22,7 @@ flowchart LR
 
 | Choice | Default | Why |
 |---|---|---|
-| Gateway | `backend = "metamcp"` | Open choice 3 is still yours; flip to `docker` and re-render. Both are generated from the same matrix. |
+| Gateway | `backend = "docker"` | Your choice (2027-01-01): one token per endpoint. `metamcp` still renders. |
 | Tool matrix | One file, `tools.toml`, rendered by `kyber-mcp` | One place to see and change who gets what |
 | Two tiers per bot | `tools` run freely; `ask` tools go through a second endpoint Hermes marks `trust: untrusted`, so every call waits for your approval | "Outbound needs approval" enforced by Hermes, not by the bot's good behaviour |
 | Cron | Hermes denies `ask` tools in cron (`approvals.cron_mode: deny`) | Scout's nightly run can browse and file papers, but can't click or type |
@@ -73,6 +73,8 @@ Docker image runs the whole app headless, and the `surfsense` store uses its doc
 
 ## Run it
 
+`./scripts/kyber-up.sh mcp` does all of this for the Docker backend, then opens an arXiv page as `lab`. By hand:
+
 ```bash
 # 0. the two binaries (Rust 1.85+)
 cargo install --path mcp --locked           # kyber-mcp and kyber-papers
@@ -80,17 +82,16 @@ cargo install --path mcp --locked           # kyber-mcp and kyber-papers
 # 1. upstream servers (add --profile surfsense and KYBER_PAPERS_STORE=surfsense for SurfSense)
 docker compose -f mcp/compose.yaml up -d --build
 
-# 2a. MetaMCP backend (default)
-mcp/backends/metamcp/setup.sh               # clones MetaMCP, fresh secrets, 127.0.0.1 only
-kyber-mcp --config mcp/tools.toml --out mcp/out                    # writes mcp/out/
-#    then follow mcp/out/metamcp/SETUP.md in the UI and make one API key
-kyber-mcp --config mcp/tools.toml hermes-env --metamcp-key-file ~/.config/kyber/mcp/metamcp.key
-
-# 2b. or Docker MCP Gateway backend
-kyber-mcp --config mcp/tools.toml --out mcp/out --backend docker
-kyber-mcp --config mcp/tools.toml keys      # one token per endpoint, ~/.config/kyber/mcp/tokens.json
+# 2a. Docker MCP Gateway backend (default)
+kyber-mcp                                   # writes mcp/out/
+kyber-mcp keys                              # one token per endpoint, ~/.config/kyber/mcp/tokens.json
 mcp/out/docker/setup.sh && mcp/out/docker/run.sh
-kyber-mcp --config mcp/tools.toml --backend docker hermes-env
+kyber-mcp hermes-env
+
+# 2b. or MetaMCP
+mcp/backends/metamcp/setup.sh               # clones MetaMCP, fresh secrets, 127.0.0.1 only
+kyber-mcp --backend metamcp                 # then follow mcp/out/metamcp/SETUP.md, make one API key
+kyber-mcp --backend metamcp hermes-env --metamcp-key-file ~/.config/kyber/mcp/metamcp.key
 
 # 3. paste mcp/out/hermes/<bot>.yaml into that bot's config.yaml,
 #    then run /mcp in a chat with that bot to see its tools
@@ -112,7 +113,6 @@ Upstream secrets (later: work connectors) go in MetaMCP's server settings, or in
 ## Verify on first run (I couldn't test these here)
 
 - MetaMCP's tool-name prefix (`server__tool`). If Hermes shows no tools, check the names in MetaMCP and fix `tool_name()` in `src/render.rs`.
-- The Docker gateway's `remote` server entry `transport_type` (`streamable-http`) and its HTTP path (`/mcp`).
 - SurfSense's API against the real image: the store is tested against a fake server built from SurfSense's own route code (Dec 18), not the container. Check `SURFSENSE_ALLOWED_HOSTS` and the workspace name on first run.
 - The papers image build (`docker compose build papers`): no Docker daemon here, so only `docker compose config` was checked.
 - Tested here: `cargo test --manifest-path mcp/Cargo.toml` (renderer, bad-matrix cases, the CLI, both stores including citations, the server's tool list), plus the papers server by hand over streamable HTTP (add, search, wrong Host refused) and over stdio (add with cites, add_citations, get_citations).

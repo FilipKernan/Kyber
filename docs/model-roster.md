@@ -4,7 +4,7 @@ Which model fills which job on the rig. This matches the roster in the [rig plan
 
 **Rig:** EPYC, 256 GB RAM, 2× V100 SXM2 32 GB, striped NVMe. Not bought yet, so no rig slot has been run.
 
-**Rules for every slot:** each slot tracks a model family and takes its newest open release. Q4 floor for all weights, except DeepSeek V4.x Flash, where Unsloth Dynamic Q1/Q2 are allowed; Q8_0 for Engram and n-gram tables. Engines stay within CUDA 12.6 to 12.9, because CUDA 13 dropped Volta.
+**Rules for every slot:** each slot tracks a model family and takes its newest open release. Q4 floor for all weights, except DeepSeek V4.x Flash, where Unsloth Dynamic Q1/Q2 are allowed; Q8_0 for Engram and n-gram tables (Flash-Next's may go below Q8 if sFNX needs it). Engines stay within CUDA 12.6 to 12.9, because CUDA 13 dropped Volta.
 
 | Slot | Job | Model | Quant | Engine | Fallback |
 |---|---|---|---|---|---|
@@ -29,6 +29,6 @@ sFNX uses both cards for one model, so the daily driver and Flash-Next can't be 
 ## Open points
 
 - Whether direct card-to-card copies work on our SXM2 adapters. sFNX depends on it.
-- Whether sFNX accepts a Q8_0 n-gram table with Flash-Next Q4 weights.
+- Whether sFNX accepts a Q8_0 n-gram table with Flash-Next Q4 weights (if not, a smaller table is allowed).
 - How fast DeepSeek UD-Q2_K_XL decodes on two V100s with NVMe.
 - Whether Zeta fits beside Qwen4 without slowing it.
