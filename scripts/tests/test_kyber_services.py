@@ -195,6 +195,47 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("sudo systemctl enable --now tailscaled", r.stdout)
         self.assertNotIn("enable --now docker", r.stdout)
 
+    def with_matrix(self):
+        (self.root / "gateway" / "data").mkdir(parents=True)
+        (self.root / "gateway" / "data" / "homeserver.yaml").write_text("server_name: htpc\n")
+
+    def docker_ups(self):
+        return [c for c in self.calls() if c.startswith("docker compose") and " up -d" in c]
+
+    # `restart: unless-stopped` doesn't bring back a container someone stopped by hand.
+    def test_starts_the_containers_that_were_set_up(self):
+        self.with_matrix()
+        self.with_gateway()
+        self.install()
+        self.assertEqual(self.docker_ups(), [
+            f"docker compose -f {self.root}/gateway/compose.yaml up -d",
+            f"docker compose -f {self.root}/mcp/compose.yaml up -d playwright papers"])
+
+    def test_starts_no_containers_that_were_never_set_up(self):
+        self.install()
+        self.assertEqual(self.docker_ups(), [])
+
+    def test_status_shows_matrix_and_its_tailnet_address(self):
+        self.with_matrix()
+        self.stub("docker", """
+            import sys
+            print("true" if "kyber-synapse" in sys.argv else "false")
+        """)
+        self.stub("tailscale", """
+            print("https://htpc.example.ts.net (tailnet only)\\n|-- / proxy http://localhost:8008")
+        """)
+        lines = {l.split()[0]: l for l in self.run_cmd("status").stdout.splitlines() if l.strip()}
+        self.assertTrue(lines["kyber-synapse"].endswith(" running"), lines["kyber-synapse"])
+        self.assertTrue(lines["tailscale-serve"].endswith(" running"), lines["tailscale-serve"])
+
+    def test_status_says_when_matrix_is_down_and_how_to_fix_it(self):
+        self.with_matrix()
+        self.stub("docker", "raise SystemExit(1)\n")
+        self.stub("tailscale", "print('No serve config')\n")
+        out = self.run_cmd("status").stdout
+        self.assertIn("docker compose -f", out)
+        self.assertIn("sudo tailscale serve --bg --https=443 localhost:8008", out)
+
     def test_uninstall_removes_kybers_units_only(self):
         self.with_monitor()
         self.install()

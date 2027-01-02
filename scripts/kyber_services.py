@@ -34,6 +34,8 @@ HERMES = "hermes-gateway.service"   # Hermes writes and owns this one
 OURS = (LLAMA, PROXY, GATEWAY, MONITOR, TIMER)
 GATEWAY_RUN = ROOT / "mcp" / "out" / "docker" / "run.sh"
 MONITOR_CONFIG = ROOT / "rig" / "monitor" / "config.toml"
+MATRIX_COMPOSE = ROOT / "gateway" / "compose.yaml"
+MCP_COMPOSE = ROOT / "mcp" / "compose.yaml"
 
 
 def say(text: str) -> None:
@@ -200,6 +202,43 @@ def hermes_gateway() -> None:
         say("skip Hermes gateway: hermes isn't installed")
 
 
+def containers() -> list[tuple[Path, list[str], list[str]]]:
+    """(compose file, services to name, container names) for what was set up here."""
+    out = []
+    if (ROOT / "gateway" / "data" / "homeserver.yaml").is_file():
+        out.append((MATRIX_COMPOSE, [], ["kyber-synapse"]))
+    if GATEWAY_RUN.is_file():
+        out.append((MCP_COMPOSE, ["playwright", "papers"], ["kyber-playwright", "kyber-papers"]))
+    return out
+
+
+def start_containers() -> None:
+    """Docker restarts them after a crash or reboot, but not one that was stopped by hand."""
+    for compose, services, names in containers():
+        if run("docker", "compose", "-f", str(compose), "up", "-d", *services):
+            say(f"warn couldn't start {' '.join(names)} (above)")
+
+
+def output(*argv: str) -> str:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return ""
+
+
+def container_status() -> None:
+    for compose, services, names in containers():
+        for name in names:
+            up = output("docker", "inspect", "-f", "{{.State.Running}}", name).strip() == "true"
+            fix = " ".join(["docker compose -f", str(compose), "up -d", *services])
+            print(f"   {name:<26} {'running' if up else f'not running ({fix})'}")
+        if compose == MATRIX_COMPOSE:
+            # Your phone reaches Synapse through this. `--bg` keeps it across reboots.
+            up = "localhost:8008" in output("tailscale", "serve", "status")
+            fix = "sudo tailscale serve --bg --https=443 localhost:8008"
+            print(f"   {'tailscale-serve':<26} {'running' if up else f'not running ({fix})'}")
+
+
 def check_system_services() -> None:
     """Synapse and the MCP containers need Docker at boot; your phone needs Tailscale."""
     for name in ("docker", "tailscaled"):
@@ -221,6 +260,7 @@ def install() -> None:
     systemctl("enable", *start)
     systemctl("restart", *start)
     linger()
+    start_containers()
     hermes_gateway()
     check_system_services()
     say(f"ok   installed: {' '.join(planned)}")
@@ -237,6 +277,7 @@ def status() -> None:
         else:
             state = "running" if active(unit) else f"not running (journalctl --user -u {unit})"
         print(f"   {unit:<26} {state}")
+    container_status()
 
 
 def uninstall() -> None:

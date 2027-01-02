@@ -42,8 +42,9 @@ All are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber
 | MCP gateway | `kyber-mcp-gateway.service` | after `kyber-up.sh mcp` |
 | Rig monitor | `kyber-monitor.timer` (every minute) | `rig/monitor/config.toml` exists; remove your cron line |
 | Hermes (Matrix bots) | `hermes-gateway.service` (Hermes' own) | Hermes is installed |
-| Synapse, Playwright, papers | Docker (`restart: unless-stopped`) | their steps have run |
-| HTTPS on the tailnet | `tailscale serve --bg` (step 2) | Tailscale is running |
+| Matrix server (Synapse) | Docker (`restart: unless-stopped`) | step 2 has run |
+| Matrix HTTPS on the tailnet | `tailscale serve --bg` (step 2) | step 2 has run |
+| Playwright, papers | Docker (`restart: unless-stopped`) | step 3 has run |
 
 - `kyber-up.sh service status` shows what is running; `journalctl --user -u kyber-llama -f` follows a log.
 - `kyber-up.sh stop` stops the model server and gateway until the next boot; `kyber-up.sh service uninstall` removes the services.
