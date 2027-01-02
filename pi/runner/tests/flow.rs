@@ -286,6 +286,11 @@ fn pi_command() {
     assert!(out.contains("KYBER_STAGE=01_brief"));
     assert!(out.contains("KYBER_TASK_BIN="));
     assert!(out.contains(&format!("@{}", fx.tdir("01_brief/CONTEXT.md").display())));
+    // the model sees the template it has to fill in
+    assert!(
+        out.contains(&format!("@{}", fx.tdir("01_brief/out.md").display())),
+        "{out}"
+    );
     assert!(!out.contains("02_scaffold"));
     assert!(
         fx.fail(&["new", "../x", "T", "R", "--repo", &fx.repo.to_string_lossy()])
@@ -318,4 +323,49 @@ fn a_new_task_asks_for_the_daily_model_name() {
         .unwrap();
     let context = std::fs::read_to_string(shown.path().join("CONTEXT.md")).unwrap();
     assert!(context.contains("| Model | kyber-daily "), "{context}");
+}
+
+#[test]
+fn delegate_task_needs_no_hand_ticks() {
+    let fx = Fx::new();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "T", "R", "--repo", &repo, "--test", "test -f tools/x.py"]);
+    let brief = |triage: &str| {
+        fx.edit(&fx.tdir("01_brief/out.md"), |b| {
+            b.replace("| | |", "| tools/x.py | delegate |").replace(
+                "**Triage:** trivial / standard / deep",
+                &format!("**Triage:** {triage}"),
+            )
+        })
+    };
+    brief("trivial");
+    for stage in ["01_brief", "02_scaffold", "03_impl"] {
+        fx.ok(&["advance", "1"]);
+        let ctx = std::fs::read_to_string(fx.tdir(&format!("{stage}/CONTEXT.md"))).unwrap();
+        assert!(!ctx.contains("- [ ]") && ctx.contains("(kyber-task)"), "{stage}: {ctx}");
+    }
+    // the quiz still needs its own evidence
+    assert!(fx.fail(&["check", "1"]).contains("SKIP: trivial"));
+}
+
+#[test]
+fn reviews_and_quiz_stay_yours_above_trivial() {
+    let fx = Fx::new();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "T", "R", "--repo", &repo]);
+    fx.edit(&fx.tdir("01_brief/out.md"), |b| {
+        b.replace("| | |", "| tools/x.py | delegate |")
+            .replace("**Triage:** trivial / standard / deep", "**Triage:** standard")
+    });
+    fx.ok(&["advance", "1"]);
+    let out = fx.fail(&["check", "1"]);
+    assert!(out.contains("tick: Reviewed in Zed") && !out.contains("FB:"), "{out}");
+    fx.tick("02_scaffold");
+    fx.ok(&["advance", "1"]);
+    // no --test command, so nobody but you has checked the tests
+    let out = fx.fail(&["check", "1"]);
+    assert!(
+        out.contains("tick: Tests pass") && !out.contains("tick: Every experiment"),
+        "{out}"
+    );
 }

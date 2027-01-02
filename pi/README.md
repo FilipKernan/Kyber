@@ -47,7 +47,11 @@ $R pi 007          # stage 02: Pi scaffolds in ~/kyber/worktrees/task-007
 $R list            # the queue
 ```
 
-What `advance` checks, on top of the `## Gate` boxes you tick:
+For delegate-only work triaged `trivial` or `standard`, the runner ticks the `## Gate` boxes its own checks cover (classification, spec, `FB:`, predictions, and tests when `--test` is set). `trivial` also covers the scaffold review and quiz boxes. Own-zone and `deep` tasks are ticked by you.
+
+Pi closes by itself once stage 01, 02 or 03 has written its `out.md`. The quiz stays open until you `/quit`.
+
+What `advance` checks, on top of the other `## Gate` boxes:
 
 | Leaving | Runner checks |
 |---|---|

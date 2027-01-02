@@ -6,6 +6,7 @@
 //   - ICM leaks: reading other stage folders, writing outside the current stage folder
 //   - code changes in stages that don't change code (01, 04, 05)
 //   - git push, skipped commit hooks, hook/worktree setup, edits to zones.yaml
+// It also exits Pi once stage 01, 02 or 03 has written its out.md.
 // Shell commands can still write files, so pi/hooks/pre-commit re-checks every commit.
 //
 // Env (set by kyber-task pi): KYBER_TASK_DIR, KYBER_STAGE, KYBER_SPEC_APPROVED.
@@ -14,7 +15,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type ExtensionAPI, isToolCallEventType } from "@earendil-works/pi-coding-agent";
-import { applyEdits, bashBlock, type Ctx, normalizeEdits, parseZones, readBlock, writeBlock } from "./zone-core.ts";
+import { applyEdits, bashBlock, type Ctx, normalizeEdits, parseZones, readBlock, stageDone, writeBlock } from "./zone-core.ts";
 
 function real(p: string): string {
   // Resolve symlinks for the part that exists, so a link can't hide an Own-zone target.
@@ -39,6 +40,15 @@ function context(cwd: string): Ctx {
 }
 
 export default function (pi: ExtensionAPI) {
+  // Hand the terminal back once the stage has written its result, instead of waiting for /quit.
+  const { KYBER_TASK_DIR: task, KYBER_STAGE: stage } = process.env;
+  const outFile = task && stage ? join(task, stage, "out.md") : null;
+  const read = () => (outFile && existsSync(outFile) ? readFileSync(outFile, "utf8") : "");
+  const before = read();
+  pi.on("agent_settled", async (event, ctx) => {
+    if (stage && stageDone({ stage, aborted: event.aborted, before, now: read() })) ctx.shutdown();
+  });
+
   pi.on("tool_call", async (event, ctx) => {
     const c = context(ctx.cwd);
     const abs = (p: unknown) => real(typeof p === "string" ? (isAbsolute(p) ? p : resolve(ctx.cwd, p.replace(/^@/, ""))) : ctx.cwd);

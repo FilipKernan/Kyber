@@ -172,3 +172,8 @@ export function bashBlock(c: Ctx, command: string): string | null {
   }
   return null;
 }
+
+/** Whether a stage run is finished, so Pi can exit: it wrote out.md, and the stage isn't a conversation. */
+export function stageDone(run: { stage: string; aborted: boolean; before: string; now: string }): boolean {
+  return ["01_brief", "02_scaffold", "03_impl"].includes(run.stage) && !run.aborted && run.now !== run.before;
+}

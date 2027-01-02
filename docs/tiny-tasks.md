@@ -66,19 +66,19 @@ Start with `t1`. Change `ID` for the others.
 ```bash
 ID=t1; T=~/kyber/tasks/task-$ID; W=~/kyber/worktrees/task-$ID
 
-kyber-task pi $ID                 # stage 01 (brief). Type /quit when Pi is done.
+kyber-task pi $ID                 # stage 01 (brief). Pi closes by itself when out.md is written.
 cat $T/01_brief/out.md            # read it; fix it by hand if wrong, and note that you did
-sed -i 's/^- \[ \]/- [x]/' $T/01_brief/CONTEXT.md && kyber-task advance $ID
+kyber-task advance $ID
 
 kyber-task pi $ID                 # stage 02 (scaffold). A trivial task may be finished here.
 git -C $W status --short && git -C $W diff
-sed -i 's/^- \[ \]/- [x]/' $T/02_scaffold/CONTEXT.md && kyber-task advance $ID
+kyber-task advance $ID
 
 kyber-task pi $ID                 # stage 03 (implement). Skip if the diff is already right.
-sed -i 's/^- \[ \]/- [x]/' $T/03_impl/CONTEXT.md && kyber-task advance $ID    # runs --test
+kyber-task advance $ID            # runs --test
 ```
 
-`advance` refuses and says why if a gate is shut. Once stage 03 has passed, open the PR yourself. The zone gate blocks Pi from pushing.
+`advance` refuses and says why if a gate is shut. It ticks the boxes it can check itself. If a task is triaged `standard`, tick "Reviewed in Zed" in `$T/02_scaffold/CONTEXT.md` yourself. `deep` means every box is yours. Once stage 03 has passed, open the PR yourself. The zone gate blocks Pi from pushing.
 
 ```bash
 git -C $W status --short          # check that only the task's files changed
@@ -98,7 +98,7 @@ git -C $W status --short; git -C $W diff
 tail -c 3000 "$(find $PI_CODING_AGENT_DIR/sessions -name '*.jsonl' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)"
 ```
 
-Also say what was on screen: still generating, waiting for you, or looping. To redo a stage, run `kyber-task pi $ID` again. To start a task over:
+Also say what was on screen: still generating, waiting for you, or looping. If Pi stays open, it hasn't written `out.md`: answer it or `/quit`. To redo a stage, run `kyber-task pi $ID` again. To start a task over:
 
 ```bash
 git worktree remove --force $W; git branch -D kyber/task-$ID; rm -rf $T    # then rerun its `new` command

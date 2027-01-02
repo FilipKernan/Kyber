@@ -751,7 +751,7 @@ cmd_pi() {
   marker="$STATE/pi-$PI_TASK-$stage"
   if [[ "${1:-}" == again || ! -f "$marker" ]]; then
     rm -f "$marker"
-    echo "   Pi opens now. When it has finished writing, type /quit to come back here."
+    echo "   Pi opens now and closes by itself once it has written its result. To give up, type /quit."
     "$KYBER_TASK" pi "$PI_TASK" || die "Pi ended with an error (above). Check the model server: $0 status"
     touch "$marker"
   fi
@@ -759,7 +759,7 @@ cmd_pi() {
     ok "the gate is open. Run '$0 pi' to move on."
   else
     echo "   Your turn: read and edit $tasks/task-$PI_TASK/$stage/out.md,"
-    echo "   and tick the gate boxes in $tasks/task-$PI_TASK/$stage/CONTEXT.md."
+    echo "   and tick any boxes listed above in $tasks/task-$PI_TASK/$stage/CONTEXT.md."
     echo "   Then run '$0 pi' again. If Pi's output was no good: '$0 pi again'."
   fi
 }

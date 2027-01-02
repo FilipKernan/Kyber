@@ -1,7 +1,8 @@
 //! One ICM task folder and one git worktree per code change, moved through five gated stages.
 //!
-//! Gates never pass on the agent's word: each stage's `## Gate` boxes are yours to tick, and
-//! the runner adds the checks it can do itself (zones, `// FB:` left, tests, predictions, quiz).
+//! Gates never pass on the agent's word. The runner does the checks it can (zones, `// FB:` left,
+//! tests, predictions, quiz) and ticks those boxes itself for delegate work below `deep`. Every
+//! other `## Gate` box is yours to tick.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -262,6 +263,35 @@ pub fn unticked(stage_ctx: &str) -> Vec<String> {
 
 // ------------------------------------------------------------------ gates
 
+/// Whether the runner's own checks cover a gate box, so nobody has to tick it by hand.
+/// Only for delegate-zone work below `deep`; reviews and quizzes only when it's `trivial`.
+fn runner_verifies(st: &State, stage: &str, triage: &str, gate: &str) -> bool {
+    let starts = |s: &str| gate.starts_with(s);
+    let trivial = triage == "trivial";
+    if !trivial && triage != "standard" {
+        return false;
+    }
+    match stage {
+        "01_brief" => starts("Every touched path") || starts("Own-zone paths"),
+        "02_scaffold" => starts("Every `// FB:`") || (trivial && starts("Reviewed in Zed")),
+        "03_impl" => starts("Every experiment") || (!st.test_cmd.is_empty() && starts("Tests pass")),
+        "04_quiz" => trivial && starts("Quiz passed or skipped"),
+        _ => false,
+    }
+}
+
+/// The task's triage if it touches nothing in the Own zone, else "".
+fn delegate_triage(paths: &Paths, st: &State) -> Result<String> {
+    if st.stage == STAGES[0] {
+        let f = brief_facts(paths, st)?;
+        let delegate = !f.paths.is_empty() && f.paths.iter().all(|(_, z)| *z == Zone::Delegate);
+        return Ok(if delegate { f.triage } else { String::new() });
+    }
+    let zones = load_zones(Path::new(&st.worktree));
+    let delegate = st.zone == "delegate" && changed_files(st)?.iter().all(|f| zone_of(&zones, f) == Zone::Delegate);
+    Ok(if delegate { st.triage.clone() } else { String::new() })
+}
+
 pub struct BriefFacts {
     pub triage: String,
     /// Each path the brief lists, with its real zone from zones.yaml, in brief order.
@@ -334,8 +364,11 @@ pub fn checks(paths: &Paths, st: &State) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let tdir = paths.task_dir(&st.id)?;
+    // A box the runner verifies is not asked for; if its check fails, that problem is listed instead.
+    let triage = delegate_triage(paths, st)?;
     let mut problems: Vec<String> = unticked(&read(&tdir.join(stage).join("CONTEXT.md"))?)
         .into_iter()
+        .filter(|b| !runner_verifies(st, stage, &triage, b))
         .map(|b| format!("tick: {b}"))
         .collect();
     let out = read(&tdir.join(stage).join("out.md"))?;
@@ -558,6 +591,16 @@ pub fn create(paths: &Paths, t: &NewTask) -> Result<State> {
 pub fn advance(paths: &Paths, mut st: State) -> Result<State> {
     let tdir = paths.task_dir(&st.id)?;
     let cur = st.stage.clone();
+    // Record in the task folder which boxes the runner ticked.
+    let triage = delegate_triage(paths, &st)?;
+    let ctx = tdir.join(&cur).join("CONTEXT.md");
+    let mut text = read(&ctx)?;
+    for gate in unticked(&text) {
+        if runner_verifies(&st, &cur, &triage, &gate) {
+            text = text.replace(&format!("- [ ] {gate}"), &format!("- [x] {gate} (kyber-task)"));
+        }
+    }
+    std::fs::write(&ctx, text)?;
     if cur == STAGES[0] {
         let f = brief_facts(paths, &st)?;
         st.triage = f.triage;
@@ -610,11 +653,13 @@ pub fn pi_command(paths: &Paths, st: &State, runner: &Path) -> Result<PiLaunch> 
     let stage = st.stage.as_str();
     let mut files = vec![tdir.join("CONTEXT.md"), tdir.join(stage).join("CONTEXT.md")];
     files.extend(copy_in(stage).iter().map(|(_, n)| tdir.join(stage).join(n)));
+    // The stage's own out.md too: it holds the template the gate reads.
+    files.push(tdir.join(stage).join("out.md"));
     if stage == "04_quiz" {
         files.push(tdir.join(stage).join("diff.patch"));
     }
     let msg = format!(
-        "Do stage {stage} of task {} only, following its CONTEXT.md. Write your result to {}. Don't open other stage folders.",
+        "Do stage {stage} of task {} only, following its CONTEXT.md. Write your result to {}, keeping the headings, tables and **Field:** lines it already has. Don't open other stage folders.",
         st.id,
         tdir.join(stage).join("out.md").display()
     );

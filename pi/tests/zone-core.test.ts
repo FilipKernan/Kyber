@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  applyEdits, bashBlock, type Ctx, normalizeEdits, parseZones, readBlock, regionsBroken, writeBlock, zoneOf,
+  applyEdits, bashBlock, type Ctx, normalizeEdits, parseZones, readBlock, regionsBroken, stageDone, writeBlock,
+  zoneOf,
 } from "../extensions/zone-core.ts";
 
 const cases = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
@@ -68,4 +69,12 @@ test("bash rules", () => {
   for (const cmd of ["git commit -m 'scaffold'", "colcon test", "git status", "cat zones.yaml"]) {
     assert.equal(bashBlock(c, cmd), null, cmd);
   }
+});
+
+test("Pi exits by itself only once a brief, scaffold or impl stage has written its result", () => {
+  const done = { stage: "01_brief", aborted: false, before: "# Brief\n", now: "# Brief\nfilled\n" };
+  assert.equal(stageDone(done), true);
+  assert.equal(stageDone({ ...done, now: done.before }), false); // asked a question, or failed
+  assert.equal(stageDone({ ...done, aborted: true }), false); // you pressed Escape
+  assert.equal(stageDone({ ...done, stage: "04_quiz" }), false); // the quiz is a conversation
 });
