@@ -170,3 +170,10 @@ fn cli_keys_token_and_hermes_env() {
     assert!(env.contains(&format!("KYBER_MCP_KEY={}", tokens["kyber-a"])));
     assert!(env.contains(&format!("KYBER_MCP_ASK_KEY={}", tokens["kyber-a-ask"])));
 }
+
+// Under systemd, one dead gateway has to end the script so the service restarts them all.
+#[test]
+fn docker_run_exits_when_any_gateway_dies() {
+    let f = docker_setup(&Matrix::parse(MINI).unwrap());
+    assert!(f.run_sh.ends_with("wait -n || true\nexit 1\n"), "{}", f.run_sh);
+}

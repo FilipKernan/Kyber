@@ -37,7 +37,7 @@ flowchart LR
 
 ## Things to know
 
-- The proxy is not a system service. Run setup again after a reboot, or profiles that use it can't answer.
+- To have the proxy start at boot, run `./scripts/kyber-up.sh service`. Without that, run setup again after a reboot.
 - To go back without the proxy: `KYBER_PROFILE=kyber-lab ./hermes/setup-profile.sh <model-id> http://127.0.0.1:8080/v1`.
 - Behind forge: set `kyber-daily`'s `backend` to `http://127.0.0.1:8081/v1` and run setup again.
 - Log: `~/.local/state/kyber/models.log`.

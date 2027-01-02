@@ -212,7 +212,9 @@ pub fn docker_setup(m: &Matrix) -> DockerFiles {
             p = ep.port,
         ));
     }
-    run.push("wait".into());
+    // One gateway dying ends the script, so that systemd restarts all of them.
+    run.push("wait -n || true".into());
+    run.push("exit 1".into());
 
     DockerFiles {
         setup_sh: setup.join("\n") + "\n",
