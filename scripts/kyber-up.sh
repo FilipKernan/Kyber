@@ -324,7 +324,8 @@ cmd_matrix() {
   "${mx[@]}" check || die "Step 2 not done: a URL your phone needs failed (above). See: tailscale serve status"
   say "Step 2 done"
   echo "   1. In Element (phone or desktop), sign in to the server above as 'filip' and accept the room invites."
-  echo "      Then write '@lab hello' in #kyber. Don't use a DM: Element encrypts it, and the bots can't read that."
+  echo "      Then write '@lab hello' in #kyber. The direct chat with @lab under People works too."
+  echo "      Use that one: a direct chat you start yourself is encrypted, and the bots can't read it."
   echo "   2. Start the gateway:  hermes gateway run"
   echo "   Bots that show 'skipped' get wired after step 5 (kyber-bots apply), then re-run: $0 matrix"
 }
