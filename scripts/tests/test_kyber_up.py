@@ -208,6 +208,12 @@ class KyberUpTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("13368", r.stdout)
 
+    def test_marlin_does_not_trust_the_build_number_of_a_shallow_clone(self):
+        # llama.cpp counts commits for its build number, so a --depth 1 clone calls itself 1.
+        r = self.up(KYBER_MODEL="marlin", STUB_VERSION="version: 1 (abc1234)")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("13368", r.stdout)
+
     def test_the_build_floor_is_only_for_marlin(self):
         self.started_with(STUB_VERSION="version: 12774 (abc1234)")
 

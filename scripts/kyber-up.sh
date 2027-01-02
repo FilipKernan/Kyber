@@ -163,8 +163,9 @@ check_build() {
   local out build
   out="$("$LLAMA_SERVER" --version 2>&1 || true)"
   build="$(sed -n -e 's/.*(build \([0-9][0-9]*\).*/\1/p' -e 's/^version: \([0-9][0-9]*\) (.*/\1/p' <<<"$out" | head -1)"
-  # A build made from a source copy without its git history calls itself 0.
-  if [[ -z "$build" || "$build" == 0 ]]; then
+  # The number counts git commits, so a shallow clone or a source copy calls itself 0, 1 or
+  # the like. Real builds have been past 1000 since 2023.
+  if [[ -z "$build" ]] || (( build < 1000 )); then
     warn "couldn't read llama.cpp's build number; $FAMILY needs b$MIN_BUILD or newer"
     return 0
   fi
