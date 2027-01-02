@@ -597,6 +597,14 @@ class StepTests(KyberUpTests):
         self.assertIn("--user restart hermes-gateway.service", calls)
         self.assertNotIn("gateway stop", (self.tmp / "hermes-calls").read_text())
 
+    # On a busy machine the gateway isn't in its own process group yet when it's first checked.
+    def test_mcp_waits_for_a_gateway_that_is_slow_to_start(self):
+        setsid = self.tmp / "bin" / "setsid"
+        setsid.write_text(f'#!/bin/sh\nsleep 2\nexec {shutil.which("setsid")} "$@"\n')
+        setsid.chmod(0o755)
+        r = self.mcp()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_mcp_needs_step_1_first(self):
         r = self.up("mcp")
         self.assertNotEqual(r.returncode, 0, r.stdout)

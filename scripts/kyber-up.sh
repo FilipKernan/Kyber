@@ -520,7 +520,7 @@ gateway_start() {
   for port in $ports; do
     for _ in $(seq 120); do
       curl -s --noproxy 127.0.0.1 -o /dev/null "http://127.0.0.1:$port/mcp" && continue 2
-      [[ -n "$service" ]] || gateway_ours || { tail -5 "$GATEWAY_LOG"; die "the gateway exited; see $GATEWAY_LOG and $ROOT/mcp/out/docker/logs/"; }
+      [[ -n "$service" ]] || gateway_ours || kill -0 "$(cat "$GATEWAY_PID")" 2>/dev/null || { tail -5 "$GATEWAY_LOG"; die "the gateway exited; see $GATEWAY_LOG and $ROOT/mcp/out/docker/logs/"; }
       sleep 1
     done
     die "nothing answers on :$port after 2 min. Likely cause: the port is taken, or see $ROOT/mcp/out/docker/logs/"
