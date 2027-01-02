@@ -78,6 +78,47 @@ fn docker_setup_uses_host_url() {
     assert!(f.run_sh.contains(r#""$KYBER_MCP" token kyber-a-ask"#));
 }
 
+// The gateway only reads `file://` server entries from under its own catalogs folder.
+#[test]
+fn docker_setup_puts_server_files_where_the_gateway_reads_them() {
+    let f = docker_setup(&Matrix::parse(MINI).unwrap());
+    assert!(f.setup_sh.contains(r#"CATALOGS="$HOME/.docker/mcp/catalogs/kyber""#));
+    assert!(f.setup_sh.contains(r#"cp servers/*.yaml "$CATALOGS/""#));
+    assert!(f.setup_sh.contains(r#"--server "file://$CATALOGS/web.yaml""#));
+    assert!(!f.setup_sh.contains("file://./"));
+}
+
+// Without --id the gateway slugifies the name (kyber-a -> kyber_a) and the next command can't find it.
+#[test]
+fn docker_setup_names_the_profile_id() {
+    let f = docker_setup(&Matrix::parse(MINI).unwrap());
+    assert!(
+        f.setup_sh
+            .contains("profile create --id kyber-a-ask --name kyber-a-ask ")
+    );
+}
+
+// With --profile, the gateway refuses --secrets unless the value starts with `docker-desktop:`.
+#[test]
+fn docker_run_passes_secrets_in_the_form_profiles_allow() {
+    let f = docker_setup(&Matrix::parse(MINI).unwrap());
+    assert!(f.run_sh.contains(r#"--secrets "docker-desktop:$SECRETS""#));
+}
+
+// Kyber's upstreams are plain HTTP on 127.0.0.1, which the gateway refuses unless told.
+#[test]
+fn docker_run_allows_the_local_http_upstreams() {
+    let f = docker_setup(&Matrix::parse(MINI).unwrap());
+    assert!(f.run_sh.contains("export DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1"));
+}
+
+// On by default in the gateway: tools that let a client add servers and run other tools.
+#[test]
+fn docker_setup_turns_off_the_gateways_management_tools() {
+    let f = docker_setup(&Matrix::parse(MINI).unwrap());
+    assert!(f.setup_sh.contains("docker mcp feature disable dynamic-tools"));
+}
+
 #[test]
 fn merge_env_keeps_other_lines() {
     let values = [

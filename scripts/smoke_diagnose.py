@@ -2,6 +2,7 @@
 """Says why a Hermes smoke test in kyber-up.sh failed.
 
 Usage: smoke_diagnose.py EXIT_STATUS SECONDS [SESSION_EXPORT.jsonl]
+       smoke_diagnose.py --trace SESSION_EXPORT.jsonl     every model call, to spot a loop
 
 The export is `hermes sessions export`: one JSON object per session, with its `messages`.
 It only explains; kyber-up.sh has already decided that the test failed.
@@ -63,11 +64,49 @@ def diagnose(rc, seconds, export):
     return "\n".join(lines)
 
 
+# A tiny task needs a call or two; past this something is wrong even without exact repeats.
+LONG = 6
+
+
+def trace(export):
+    said = messages(export)
+    if said is None:
+        return "no session export to read"
+    results = {m.get("tool_call_id"): m.get("content") for m in said if m.get("role") == "tool"}
+    in_order = [m.get("content") for m in said if m.get("role") == "tool"]
+    lines, seen, calls, models = [], {}, 0, 0
+    for m in said:
+        if m.get("role") != "assistant":
+            continue
+        models += 1
+        for call in m.get("tool_calls") or []:
+            name, args = call["function"]["name"], call["function"].get("arguments", "")
+            result = results.get(call.get("id")) if call.get("id") else None
+            if result is None and calls < len(in_order):
+                result = in_order[calls]
+            calls += 1
+            seen[(name, args)] = seen.get((name, args), 0) + 1
+            lines.append(f"{calls}. {name} {short(args)[:100]} -> {short(result)[:100]}")
+    lines.append(f"{models} model calls, {calls} tool calls")
+    for (name, _), times in seen.items():
+        if times >= 3:
+            lines.append(f"loop: {name} was called {times} times with the same arguments")
+    if models > LONG:
+        lines.append(f"long: more than {LONG} model calls")
+    return "\n".join(lines)
+
+
+def read(path):
+    path = Path(path)
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+
+
 def main(argv):
+    if argv[0] == "--trace":
+        print(trace(read(argv[1])))
+        return
     rc, seconds = int(argv[0]), int(argv[1])
-    path = Path(argv[2]) if len(argv) > 2 else None
-    export = path.read_text(encoding="utf-8", errors="replace") if path and path.is_file() else None
-    print(diagnose(rc, seconds, export))
+    print(diagnose(rc, seconds, read(argv[2]) if len(argv) > 2 else None))
 
 
 if __name__ == "__main__":

@@ -38,7 +38,9 @@ Hermes Kanban wasn't in the spec. It could cover bot hand-offs (Hermes' side), w
 
 **Built so far (step 6):** the markdown queue, because it needs nothing new: `kyber-task list` and the read-only `kyber-tasks-mcp` read the task folders. Hermes Kanban or Gitea can sit beside it later without changing the Pi side.
 
-## 3. MCP gateway: MetaMCP vs Docker MCP Gateway
+## 3. MCP gateway: MetaMCP vs Docker MCP Gateway (decided: Docker)
+
+**Decided 2027-01-01: Docker MCP Gateway**, for one token per bot endpoint. `./scripts/kyber-up.sh mcp` sets it up.
 
 | | MetaMCP | Docker MCP Gateway |
 |---|---|---|
@@ -54,7 +56,7 @@ Found while building step 3 (2026-12-12):
 - MetaMCP API keys belong to a user, so one key opens every endpoint: per-bot filtering there guards against mistakes, not against a bot using another bot's endpoint. Docker gives each endpoint its own token.
 - Step 3 renders both from one tool matrix (`mcp/tools.toml`), so this choice only flips `backend =` there.
 
-**Question:** which one, given the rig is headless Linux? A 30-minute test of each on the desktop in step 3 would settle it.
+**Question (answered above):** which one, given the rig is headless Linux?
 
 ## 4. Which local model serves Hermes
 
