@@ -90,6 +90,8 @@ task-<id>/
   02_scaffold/...
 ```
 
+**Checked cycle (2027-01-02):** inside `03_impl`, shell checks move each test case through red, green and refactor, and later independent cases can run in parallel. Design, conflicts and build order: [`pi-state-machine.md`](pi-state-machine.md).
+
 **Caveats:**
 - Evidence is weak: self-reported practitioner data, no controlled comparison.
 - Tested only on Claude (Opus/Sonnet 4.6). Validate with the Hermes/Pi local model first.
@@ -101,7 +103,7 @@ task-<id>/
 3. MCP gateway + Playwright MCP + SurfSense connector
 4. Docker backend per bot
 5. Bots + cron
-6. Task board + Pi worktree runner (ICM stage folders) + Pi MCP extension (Pi has no built-in MCP)
+6. Task board + Pi worktree runner (ICM stage folders) + Pi MCP extension (Pi has no built-in MCP); then the checked red-green cycle
 7. Fine-tune the Laya router once there is enough logged routing traffic (plan, incl. SWE-Decision: [`docs/decision-models.md`](../decision-models.md))
 
 ## Open choices
