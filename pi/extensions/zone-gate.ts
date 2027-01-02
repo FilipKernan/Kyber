@@ -35,6 +35,7 @@ function context(cwd: string): Ctx {
     taskDir: process.env.KYBER_TASK_DIR ? real(process.env.KYBER_TASK_DIR) : null,
     stage: process.env.KYBER_STAGE ?? null,
     specApproved: process.env.KYBER_SPEC_APPROVED === "1",
+    repo: process.env.KYBER_REPO ?? null,
     zones: parseZones(existsSync(zf) ? readFileSync(zf, "utf8") : ""),
   };
 }

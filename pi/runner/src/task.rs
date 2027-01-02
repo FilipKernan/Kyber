@@ -582,7 +582,7 @@ pub fn create(paths: &Paths, t: &NewTask) -> Result<State> {
             ("TASK_ID", t.id),
             ("TITLE", t.title),
             ("REQUEST", t.request),
-            ("REPO", &repo_s),
+            ("REPO", &wt_s), // where the code is edited, never the repo it came from
             ("BRANCH", &branch),
             ("MODEL", t.model),
         ],
@@ -698,6 +698,7 @@ pub fn pi_command(paths: &Paths, st: &State, runner: &Path) -> Result<PiLaunch> 
         ("KYBER_TASK_DIR".into(), tdir.display().to_string()),
         ("KYBER_STAGE".into(), stage.into()),
         ("KYBER_AGENT".into(), "1".into()),
+        ("KYBER_REPO".into(), st.repo.clone()),
         (
             "KYBER_SPEC_APPROVED".into(),
             if st.spec_approved { "1" } else { "0" }.into(),

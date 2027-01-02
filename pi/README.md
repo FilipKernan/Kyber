@@ -75,6 +75,7 @@ For delegate work triaged `trivial` or `standard`. It runs stages 01 to 03, with
 - any change to a `HUMAN-OWNED` … `END HUMAN-OWNED` region, in any file (edits are simulated first)
 - reading other stage folders or other tasks; writing outside the current stage folder or into its `CONTEXT.md`
 - code changes in 01, 04 and 05
+- shell commands that name the repo the worktree came from
 - `git push`, `--no-verify` / `commit -n`, changing `core.hooksPath` or worktrees, editing `zones.yaml`
 
 Shell commands can still write files, so the runner sets the worktree's `core.hooksPath` to `pi/hooks/`. The pre-commit hook re-checks every commit made with `KYBER_AGENT=1` (Own-zone files, regions against HEAD, `zones.yaml`). Your own commits pass straight through. Commit your `HUMAN-OWNED` code yourself before asking Pi for more delegate work, so the hook compares against your version. The repo's own hooks don't run in task worktrees; add them to `pi/hooks/` if you need them.

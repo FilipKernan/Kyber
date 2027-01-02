@@ -78,3 +78,12 @@ test("Pi exits by itself only once a brief, scaffold or impl stage has written i
   assert.equal(stageDone({ ...done, aborted: true }), false); // you pressed Escape
   assert.equal(stageDone({ ...done, stage: "04_quiz" }), false); // the quiz is a conversation
 });
+
+test("bash stays out of the repo the worktree came from", () => {
+  const c = { ...ctx("03_impl"), repo: "/h/proj" };
+  for (const cmd of ["cd /h/proj && echo x > calc.py", "cat > /h/proj/calc.py", "sed -i s/a/b/ '/h/proj/calc.py'"]) {
+    assert.match(bashBlock(c, cmd) ?? "", /\/w\/task-1/, cmd);
+  }
+  assert.equal(bashBlock(c, "cat /h/proj-notes/x"), null);
+  assert.equal(bashBlock(c, "python3 -m unittest"), null);
+});

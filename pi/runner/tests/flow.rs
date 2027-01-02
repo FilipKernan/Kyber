@@ -517,3 +517,18 @@ fn an_empty_worktree_names_changes_left_in_the_repo() {
     let (ok, out) = fx.auto(&[("NO_CODE", "1")]);
     assert!(!ok && out.contains("tools/stray.py"), "{out}");
 }
+
+/// The model writes wherever the task's CONTEXT.md says the code is. On `htpc` that was the main
+/// repo, so Pi's work landed there and the worktree stayed empty.
+#[test]
+fn a_task_points_the_model_at_its_worktree_not_the_repo() {
+    let fx = Fx::new();
+    fx.new_task();
+    let ctx = std::fs::read_to_string(fx.tdir("CONTEXT.md")).unwrap();
+    let repo = std::fs::canonicalize(&fx.repo).unwrap();
+    assert!(ctx.contains(&fx.root.join("wt/task-1").display().to_string()), "{ctx}");
+    assert!(!ctx.contains(&repo.display().to_string()), "{ctx}");
+    // and the zone gate is told which folder to keep shell commands out of
+    let out = fx.ok(&["pi", "1", "--dry-run"]);
+    assert!(out.contains(&format!("KYBER_REPO={}", repo.display())), "{out}");
+}
