@@ -32,7 +32,11 @@ PRIVILEGED = {"root", "sudo", "wheel", "adm", "disk", "docker", "lxd", "incus-ad
 # Step 3 services that listen on 127.0.0.1 with no login: every user on the machine reaches them.
 OPEN_SERVICES = {4929: "SurfSense (your paper store)", 8940: "papers server",
                  8931: "Playwright browser"}
-INSTALL_HERMES = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
+# --non-interactive: no questions, no setup wizard, and no gateway service (add() installs that).
+INSTALL_HERMES = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive"
+# The installer writes its marker last, so a checkout without one stopped part way.
+HERMES_READY = ('command -v hermes >/dev/null || exit 1; d="$HOME/.hermes/hermes-agent"; '
+                '[ ! -d "$d" ] || [ -e "$d/.hermes-bootstrap-complete" ]')
 
 PROFILE = "default"        # their own ~/.hermes: Hermes runs one gateway per user, from the default agent
 MIN_PASSWORD = 8
@@ -215,13 +219,37 @@ def privileged_groups(machine, name: str) -> set[str]:
 
 
 def guardrails(config: str) -> str:
-    """bots/profiles/common.yaml (the settings every bot gets), added to a config without them."""
+    """config with every setting of bots/profiles/common.yaml (what every bot gets) it lacks.
+
+    A setting that's already there keeps its value. Hermes' installer fills config.yaml from an
+    example that has some of the sections, so this goes key by key. Both files indent by two.
+    """
     common = (ROOT / "bots" / "profiles" / "common.yaml").read_text()
-    keys = re.findall(r"^([a-z_]+):", common, re.M)
-    if any(re.search(rf"^{k}:", config, re.M) for k in keys):
-        return config
-    settings = [re.sub(r"\s+#.*$", "", line) for line in common.splitlines() if not line.startswith("#")]
-    return config.rstrip("\n") + "\n" + "\n".join(settings) + "\n"
+    lines = [re.sub(r"\s+#.*$", "", line) for line in common.splitlines() if not line.startswith("#")]
+    for block in re.split(r"(?m)^(?=\S)", "\n".join(lines) + "\n"):
+        if not block:
+            continue
+        key = block.split(":", 1)[0]
+        there = re.search(rf"(?m)^{key}:[ \t]*(?:\{{\}})?[ \t]*(?:#.*)?$\n?((?:(?:[ \t#].*)?(?:\n|$))*)", config)
+        if not there:
+            config = config.rstrip("\n") + "\n" + block
+            continue
+        missing = "".join(
+            child for child in re.split(r"(?m)^(?=  \S)", block.split("\n", 1)[1])
+            if child.strip() and not re.search(rf"(?m)^  {child.split(':', 1)[0].strip()}:", there.group(1)))
+        if missing:
+            config = config[:there.start()] + f"{key}:\n{missing}" + there.group(1) + config[there.end():]
+    return config
+
+
+def start_user_session(machine, name: str) -> None:
+    """Their own systemd, running without a login. Hermes' service needs it, also while installing."""
+    uid = machine.account(name)[0]
+    must(machine, ["loginctl", "enable-linger", name], "root")
+    must(machine, ["systemctl", "start", f"user@{uid}.service"], "root")  # returns once it's up
+    if machine.run(["test", "-S", f"/run/user/{uid}/bus"], user=name)[0]:
+        raise SystemExit(f"{name} has no user D-Bus. Run: sudo apt install dbus-user-session && "
+                         f"sudo systemctl restart user@{uid}.service, then run this again.")
 
 
 def add(machine, name: str, ask=getpass.getpass, confirm=None) -> None:
@@ -250,8 +278,9 @@ def add(machine, name: str, ask=getpass.getpass, confirm=None) -> None:
     if data.is_dir():  # Matrix database and admin secret, wherever the checkout is
         must(machine, ["chmod", "700", str(data)], me)
 
-    if machine.run(["sh", "-c", "command -v hermes"], user=name)[0]:
-        if not confirm(f"Hermes isn't installed for {name}. Run its official installer as {name}?"):
+    start_user_session(machine, name)
+    if machine.run(["sh", "-c", HERMES_READY], user=name)[0]:
+        if not confirm(f"Hermes isn't fully installed for {name}. Run its official installer as {name}?"):
             raise SystemExit("Hermes is needed; run this again when ready")
         must(machine, ["bash", "-c", f"set -o pipefail; {INSTALL_HERMES}"], name, show=True)
     setup = (ROOT / "hermes" / "setup-profile.sh").read_text()
@@ -265,7 +294,6 @@ def add(machine, name: str, ask=getpass.getpass, confirm=None) -> None:
     matrix_setup(machine, name, ask)
 
     # Their own gateway process, which keeps running when nobody is logged in.
-    must(machine, ["loginctl", "enable-linger", name], "root")
     must(machine, ["hermes", "gateway", "install", "--start-now", "--start-on-login"], name, show=True)
     must(machine, ["hermes", "gateway", "restart"], name, show=True)
 

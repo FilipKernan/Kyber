@@ -1,6 +1,7 @@
 """Offline tests for adding another person: a fake Synapse and a fake machine."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,6 +42,7 @@ class FakeMachine:
         self.readable = set()   # (user, path) that `test` says that user can read
         self.has_hermes = False
         self.accounts, self.no_sudo, self.shown = {}, False, []
+        self.no_bus = False
         self.urls = {"http://127.0.0.1:8080/v1/models": '{"data": [{"id": "ornith-1.0-9b"}]}',
                      "http://127.0.0.1:8080/slots": '[{"id": 0, "is_processing": false}]'}
 
@@ -67,6 +69,8 @@ class FakeMachine:
             self.users.add(argv[-1])
         if argv[:2] == ["id", "-nG"]:
             return 0, " ".join([argv[2], *self.groups.get(argv[2], [])])
+        if argv[:2] == ["test", "-S"]:
+            return (1 if self.no_bus else 0), ""
         if argv[0] == "test":
             return (0 if (user, argv[2]) in self.readable else 1), ""
         if "command -v hermes" in argv[-1]:
@@ -236,6 +240,42 @@ class Add(Base):
         self.add()
         self.assertEqual([u for u, _ in self.ran("install.sh")], ["rachel"])
 
+    def order(self, *words):
+        lines = [" ".join(a) for _, a in self.machine.ran]
+        return [next(i for i, line in enumerate(lines) if w in line) for w in words]
+
+    def test_their_systemd_session_is_up_before_hermes_runs(self):
+        self.add()
+        linger, session, install = self.order("enable-linger", "systemctl start user@1001.service", "install.sh")
+        self.assertLess(linger, session)
+        self.assertLess(session, install)
+
+    def test_no_user_bus_stops_before_the_installer(self):
+        self.machine.no_bus = True
+        with self.assertRaisesRegex(SystemExit, "dbus-user-session"):
+            self.add()
+        self.assertEqual(self.ran("install.sh"), [])
+
+    def test_the_installer_asks_nothing(self):
+        self.add()
+        ((_, argv),) = self.ran("install.sh")
+        self.assertIn("bash -s -- --non-interactive", argv[-1])
+
+    def test_guardrails_reach_a_config_the_installer_already_filled(self):
+        # Hermes' installer copies an example config that already has cron: and memory:
+        self.machine.files[self.CONFIG] = (
+            "cron:\n  catch_up_missed: true\n\nterminal:\n  backend: local\n"
+            "memory:\n  memory_enabled: false\n  nudge_interval: 10\n")
+        self.add()
+        self.add()
+        config = self.machine.files[self.CONFIG]
+        self.assertEqual(config.count("\napprovals:"), 1)
+        self.assertIn('- "git push*"', config)
+        self.assertIn("cron:\n  allow_agent_scheduling: false\n  catch_up_missed: true\n", config)
+        self.assertEqual(config.count("allow_agent_scheduling"), 1)
+        self.assertEqual(config.count("cron:\n"), 1)
+        self.assertEqual(config.count("memory_enabled"), 1)  # theirs is left as it is
+
     def test_their_agent_uses_the_served_model(self):
         self.add()
         ((user, argv),) = self.ran("setup-profile")
@@ -317,6 +357,30 @@ class Verify(Base):
         self.machine.urls["http://127.0.0.1:8940/"] = ""
         warned = [t for level, t in self.ku.verify(self.machine, "rachel") if level == "WARN"]
         self.assertIn("8940", " ".join(warned))
+
+
+class HermesReady(unittest.TestCase):
+    """The shell check that decides whether the installer still has to run."""
+
+    def ready(self, *made):
+        import kyber_user
+        with tempfile.TemporaryDirectory() as home:
+            for path in made:
+                p = Path(home) / path
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/sh\n")
+                p.chmod(0o755)
+            env = {"HOME": home, "PATH": f"{home}/.local/bin:/usr/bin:/bin"}
+            return subprocess.run(["sh", "-c", kyber_user.HERMES_READY], env=env).returncode == 0
+
+    def test_states(self):
+        hermes = ".local/bin/hermes"
+        checkout = ".hermes/hermes-agent/README.md"
+        done = ".hermes/hermes-agent/.hermes-bootstrap-complete"
+        self.assertFalse(self.ready())
+        self.assertFalse(self.ready(hermes, checkout))  # the installer stopped part way
+        self.assertTrue(self.ready(hermes, checkout, done))
+        self.assertTrue(self.ready(hermes))  # installed some other way (pip)
 
 
 class RealMachine(unittest.TestCase):
