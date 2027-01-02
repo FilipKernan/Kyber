@@ -114,6 +114,7 @@ export interface Ctx {
   stage: string | null;    // KYBER_STAGE
   specApproved: boolean;   // KYBER_SPEC_APPROVED=1
   zones: Zones;
+  repo?: string | null;    // KYBER_REPO: the checkout the worktree came from
 }
 
 function inside(p: string, dir: string): boolean {
@@ -162,6 +163,9 @@ export function writeBlock(c: Ctx, abs: string, oldText: string | null, newText:
 /** Reason to block a bash command, or null. The pre-commit hook is the backstop for the rest. */
 export function bashBlock(c: Ctx, command: string): string | null {
   const cmd = command.replace(/\s+/g, " ");
+  if (c.repo && new RegExp(`${c.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`).test(cmd)) {
+    return `${c.repo} is the main checkout; work in ${c.worktree}`;
+  }
   if (/\bgit\b[^;&|]*\bpush\b/.test(cmd)) return "pushes wait for your approval";
   if (/--no-verify\b/.test(cmd) || /\bgit\b[^;&|]*\bcommit\b[^;&|]*\s-[a-zA-Z]*n[a-zA-Z]*\b/.test(cmd)) return "commit hooks can't be skipped";
   if (/core\.hooksPath|\.git\/hooks|HUSKY=0|\bgit\b[^;&|]*\bworktree\b/.test(cmd)) return "git hook and worktree setup is yours";
@@ -171,4 +175,9 @@ export function bashBlock(c: Ctx, command: string): string | null {
     if (other) return `stage ${c.stage} can't touch ${other}/`;
   }
   return null;
+}
+
+/** Whether a stage run is finished, so Pi can exit: it wrote out.md, and the stage isn't a conversation. */
+export function stageDone(run: { stage: string; aborted: boolean; before: string; now: string }): boolean {
+  return ["01_brief", "02_scaffold", "03_impl"].includes(run.stage) && !run.aborted && run.now !== run.before;
 }

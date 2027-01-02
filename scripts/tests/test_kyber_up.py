@@ -681,29 +681,19 @@ class StepTests(KyberUpTests):
         self.assertIn("stopped the MCP gateway", r.stdout)
 
 
-# The task runner: `check` is shut until the file STUB_GATE exists.
+# The task runner: `new` makes the state file, `auto` does the rest.
 KYBER_TASK = """
 import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
 with open(os.environ["STUB_TOOLS"], "a") as f: f.write("kyber-task " + " ".join(a) + "\\n")
 state = Path(os.environ["KYBER_TASKS_DIR"]) / "task-smoke1/state.json"
-stages = ["01_brief", "02_scaffold", "03_impl", "04_quiz", "05_merge", "done"]
 if a[0] == "new":
     state.parent.mkdir(parents=True)
-    state.write_text(json.dumps({"stage": stages[0]}))
-    sys.exit(0)
-now = json.loads(state.read_text())["stage"]
-gate = Path(os.environ["STUB_GATE"])
-if a[0] == "check":
-    if gate.exists(): sys.exit(0)
-    print(f"gate for {now} is shut:\\n  - tick: Every touched path is classified"); sys.exit(1)
-if a[0] == "advance":
-    gate.unlink()
-    state.write_text(json.dumps({"stage": stages[stages.index(now) + 1]}))
-if a[0] == "pi":
+    state.write_text(json.dumps({"stage": "01_brief"}))
+if a[0] == "auto":
     with open(os.environ["STUB_TOOLS"], "a") as f: f.write("pi-dir " + os.environ["PI_CODING_AGENT_DIR"] + "\\n")
-    sys.exit(int(os.environ.get("STUB_PI_EXIT", "0")))
+    sys.exit(int(os.environ.get("STUB_AUTO_EXIT", "0")))
 """
 
 
@@ -715,8 +705,7 @@ class PiTests(KyberUpTests):
             p.write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
             p.chmod(0o755)
         self.tools = self.tmp / "tools"
-        self.gate = self.tmp / "gate"
-        self.env.update(STUB_TOOLS=str(self.tools), STUB_GATE=str(self.gate),
+        self.env.update(STUB_TOOLS=str(self.tools),
                         KYBER_TASK=str(self.tmp / "bin/kyber-task"), KYBER_TASKS_DIR=str(self.tmp / "tasks"),
                         KYBER_PI_SMOKE_REPO=str(self.tmp / "smoke-repo"))
 
@@ -730,7 +719,7 @@ class PiTests(KyberUpTests):
         return [l for l in self.tools.read_text().splitlines() if l.startswith("kyber-task ")]
 
     def pi_runs(self):
-        return sum(l.startswith("kyber-task pi ") for l in self.task_calls())
+        return sum(l.startswith("kyber-task auto ") for l in self.task_calls())
 
     def test_first_run_makes_a_repo_and_a_task_and_runs_the_first_stage(self):
         r = self.pi()
@@ -740,12 +729,11 @@ class PiTests(KyberUpTests):
         log = subprocess.run(["git", "-C", str(repo), "log", "--oneline"], capture_output=True, text=True)
         self.assertEqual(len(log.stdout.splitlines()), 1)
         self.assertTrue(self.task_calls()[0].startswith("kyber-task new smoke1 "))
-        self.assertEqual(self.pi_runs(), 1)
+        self.assertEqual(self.task_calls()[1:], ["kyber-task auto smoke1"])
         agent = self.tmp / "state/kyber/pi-agent"
         self.assertIn(f"pi-dir {agent}", self.tools.read_text())
         self.assertIn(str(self.port), (agent / "models.json").read_text())
-        self.assertIn("tick: Every touched path", r.stdout)
-        self.assertIn("task-smoke1/01_brief", r.stdout)
+        self.assertIn("task-smoke1/pr.md", r.stdout)
 
     def test_pi_uses_the_fixed_names_when_lab_does(self):
         r = self.pi(STUB_LAB_URL="http://127.0.0.1:8090/v1")
@@ -755,31 +743,13 @@ class PiTests(KyberUpTests):
         self.assertEqual(provider["baseUrl"], "http://127.0.0.1:8090/v1")
         self.assertEqual(provider["models"][0]["id"], "kyber-daily")
 
-    def test_rerun_with_the_gate_shut_does_not_run_the_stage_again(self):
-        self.pi()
-        r = self.pi()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.pi_runs(), 1)
-        self.assertIn("pi again", r.stdout)
-
-    def test_again_runs_the_stage_again(self):
-        self.pi()
-        self.pi("again")
-        self.assertEqual(self.pi_runs(), 2)
-
-    def test_open_gate_moves_on_and_runs_the_next_stage(self):
-        self.pi()
-        self.gate.touch()
-        r = self.pi()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("kyber-task advance smoke1", self.task_calls())
-        self.assertEqual(self.pi_runs(), 2)
-        self.assertIn("02_scaffold", r.stdout)
-
-    def test_a_pi_that_failed_is_run_again_next_time(self):
-        self.assertNotEqual(self.pi(STUB_PI_EXIT="1").returncode, 0)
+    def test_a_failed_run_says_so_and_a_rerun_tries_again(self):
+        r = self.pi(STUB_AUTO_EXIT="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("kyber-up.sh pi", r.stderr)
         self.assertEqual(self.pi().returncode, 0)
         self.assertEqual(self.pi_runs(), 2)
+        self.assertEqual(sum(l.startswith("kyber-task new ") for l in self.task_calls()), 1)
 
     def test_old_node_is_named(self):
         (self.tmp / "bin/node").write_text("#!/bin/sh\necho v18.0.0\n")

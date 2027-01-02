@@ -286,6 +286,11 @@ fn pi_command() {
     assert!(out.contains("KYBER_STAGE=01_brief"));
     assert!(out.contains("KYBER_TASK_BIN="));
     assert!(out.contains(&format!("@{}", fx.tdir("01_brief/CONTEXT.md").display())));
+    // the model sees the template it has to fill in
+    assert!(
+        out.contains(&format!("@{}", fx.tdir("01_brief/out.md").display())),
+        "{out}"
+    );
     assert!(!out.contains("02_scaffold"));
     assert!(
         fx.fail(&["new", "../x", "T", "R", "--repo", &fx.repo.to_string_lossy()])
@@ -318,4 +323,212 @@ fn a_new_task_asks_for_the_daily_model_name() {
         .unwrap();
     let context = std::fs::read_to_string(shown.path().join("CONTEXT.md")).unwrap();
     assert!(context.contains("| Model | kyber-daily "), "{context}");
+}
+
+#[test]
+fn delegate_task_needs_no_hand_ticks() {
+    let fx = Fx::new();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "T", "R", "--repo", &repo, "--test", "test -f tools/x.py"]);
+    let brief = |triage: &str| {
+        fx.edit(&fx.tdir("01_brief/out.md"), |b| {
+            b.replace("| | |", "| tools/x.py | delegate |").replace(
+                "**Triage:** trivial / standard / deep",
+                &format!("**Triage:** {triage}"),
+            )
+        })
+    };
+    brief("trivial");
+    std::fs::write(fx.root.join("wt/task-1/tools/y.py"), "B = 1\n").unwrap(); // the task's work
+    for stage in ["01_brief", "02_scaffold", "03_impl"] {
+        fx.ok(&["advance", "1"]);
+        let ctx = std::fs::read_to_string(fx.tdir(&format!("{stage}/CONTEXT.md"))).unwrap();
+        assert!(!ctx.contains("- [ ]") && ctx.contains("(kyber-task)"), "{stage}: {ctx}");
+    }
+    // the quiz still needs its own evidence
+    assert!(fx.fail(&["check", "1"]).contains("SKIP: trivial"));
+}
+
+#[test]
+fn reviews_and_quiz_stay_yours_above_trivial() {
+    let fx = Fx::new();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "T", "R", "--repo", &repo]);
+    fx.edit(&fx.tdir("01_brief/out.md"), |b| {
+        b.replace("| | |", "| tools/x.py | delegate |")
+            .replace("**Triage:** trivial / standard / deep", "**Triage:** standard")
+    });
+    fx.ok(&["advance", "1"]);
+    let out = fx.fail(&["check", "1"]);
+    assert!(out.contains("tick: Reviewed in Zed") && !out.contains("FB:"), "{out}");
+    fx.tick("02_scaffold");
+    fx.ok(&["advance", "1"]);
+    // no --test command, so nobody but you has checked the tests
+    let out = fx.fail(&["check", "1"]);
+    assert!(
+        out.contains("tick: Tests pass") && !out.contains("tick: Every experiment"),
+        "{out}"
+    );
+}
+
+// ------------------------------------------------------------------ `auto`: worker, checker, PR
+
+/// A stand-in for Pi. As the worker it writes each stage's out.md (leaving Triage blank, as the
+/// local model did) and the code at 03. As the checker (last argument starts with REVIEW) it
+/// prints `$VERDICT`.
+const FAKE_PI: &str = r#"#!/bin/sh
+for last; do :; done
+case "$last" in REVIEW*) echo "looked at it"; echo "VERDICT: ${VERDICT:-PASS}"; exit 0 ;; esac
+out="$KYBER_TASK_DIR/$KYBER_STAGE/out.md"
+case "$KYBER_STAGE" in
+  01_brief) printf '# Brief\n\n**Problem:** add y\n\n| Path | Zone |\n|---|---|\n| %s | %s |\n\n**Spec:** n/a\n' "${TOUCH:-tools/y.py}" "${ZONE:-delegate}" >"$out" ;;
+  02_scaffold) echo "scaffold: tools/y.py" >"$out" ;;
+  03_impl) [ -n "$NO_CODE" ] || echo 'B = 1' >tools/y.py; echo "implemented y" >"$out" ;;
+esac
+"#;
+
+/// Records its arguments and prints a PR link.
+const FAKE_GH: &str = r#"#!/bin/sh
+printf '%s\n' "$@" >"$GH_LOG"
+echo https://example.invalid/pr/1
+"#;
+
+impl Fx {
+    fn auto(&self, env: &[(&str, &str)]) -> (bool, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, body) in [("pi", FAKE_PI), ("gh", FAKE_GH)] {
+            let p = bin.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let o = self
+            .cmd(BIN)
+            .args(["auto", "1"])
+            .env("KYBER_PI_BIN", bin.join("pi"))
+            .env("PATH", path)
+            .env("GH_LOG", self.root.join("gh.log"))
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        (o.status.success(), text)
+    }
+
+    fn new_task(&self) {
+        let repo = self.repo.to_string_lossy().into_owned();
+        self.ok(&[
+            "new",
+            "1",
+            "Add y",
+            "R",
+            "--repo",
+            &repo,
+            "--test",
+            "test -f tools/y.py",
+        ]);
+    }
+
+    fn with_origin(&self) -> PathBuf {
+        let origin = self.root.join("origin.git");
+        let o = origin.to_string_lossy().into_owned();
+        self.git(&self.root, &["init", "-q", "--bare", &o], &[]);
+        self.git(&self.repo, &["remote", "add", "origin", &o], &[]);
+        origin
+    }
+}
+
+#[test]
+fn auto_takes_a_delegate_task_to_a_pull_request() {
+    let fx = Fx::new();
+    let origin = fx.with_origin();
+    fx.new_task();
+    let (ok, out) = fx.auto(&[]);
+    assert!(ok, "{out}");
+    assert!(out.contains("https://example.invalid/pr/1"), "{out}");
+    assert_eq!(fx.state()["stage"], "04_quiz");
+    assert_eq!(fx.state()["triage"], "trivial"); // the worker left it out; one delegate file
+    fx.git(&origin, &["cat-file", "-e", "kyber/task-1:tools/y.py"], &[]);
+    let body = std::fs::read_to_string(fx.tdir("pr.md")).unwrap();
+    for want in [
+        "**Triage:** trivial",
+        "scaffold: tools/y.py",
+        "implemented y",
+        "VERDICT: PASS",
+    ] {
+        assert!(body.contains(want), "{want} missing from {body}");
+    }
+    let gh = std::fs::read_to_string(fx.root.join("gh.log")).unwrap();
+    assert!(gh.contains("--body-file") && gh.contains("kyber/task-1"), "{gh}");
+}
+
+#[test]
+fn auto_without_a_remote_leaves_the_description_in_the_task_folder() {
+    let fx = Fx::new();
+    fx.new_task();
+    let (ok, out) = fx.auto(&[]);
+    assert!(ok && out.contains("pr.md"), "{out}");
+    assert!(!fx.root.join("gh.log").exists());
+}
+
+#[test]
+fn auto_stops_when_the_checker_says_no() {
+    let fx = Fx::new();
+    fx.with_origin();
+    fx.new_task();
+    let (ok, out) = fx.auto(&[("VERDICT", "FAIL the brief is empty")]);
+    assert!(!ok && out.contains("the brief is empty"), "{out}");
+    assert_eq!(fx.state()["stage"], "01_brief");
+    assert!(!fx.root.join("gh.log").exists());
+}
+
+#[test]
+fn auto_leaves_own_zone_work_to_you() {
+    let fx = Fx::new();
+    fx.new_task();
+    let (ok, out) = fx.auto(&[("TOUCH", "src/planning/cost.cpp"), ("ZONE", "own")]);
+    assert!(!ok && out.contains("Own"), "{out}");
+    assert_eq!(fx.state()["stage"], "01_brief");
+}
+
+/// A model that writes its report but no code, as one did on `htpc`. The tests already pass.
+#[test]
+fn auto_never_passes_an_implementation_that_changed_nothing() {
+    let fx = Fx::new();
+    fx.with_origin();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "Add y", "R", "--repo", &repo, "--test", "true"]);
+    let (ok, out) = fx.auto(&[("NO_CODE", "1")]);
+    assert!(!ok && out.contains("no code changed"), "{out}");
+    assert!(!out.contains("stage 03_impl: passed"), "{out}");
+    assert_eq!(fx.state()["stage"], "03_impl");
+}
+
+/// Work that landed in the repo itself instead of the task's worktree is named.
+#[test]
+fn an_empty_worktree_names_changes_left_in_the_repo() {
+    let fx = Fx::new();
+    fx.with_origin();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "Add y", "R", "--repo", &repo, "--test", "true"]);
+    std::fs::write(fx.repo.join("tools/stray.py"), "B = 1\n").unwrap();
+    let (ok, out) = fx.auto(&[("NO_CODE", "1")]);
+    assert!(!ok && out.contains("tools/stray.py"), "{out}");
+}
+
+/// The model writes wherever the task's CONTEXT.md says the code is. On `htpc` that was the main
+/// repo, so Pi's work landed there and the worktree stayed empty.
+#[test]
+fn a_task_points_the_model_at_its_worktree_not_the_repo() {
+    let fx = Fx::new();
+    fx.new_task();
+    let ctx = std::fs::read_to_string(fx.tdir("CONTEXT.md")).unwrap();
+    let repo = std::fs::canonicalize(&fx.repo).unwrap();
+    assert!(ctx.contains(&fx.root.join("wt/task-1").display().to_string()), "{ctx}");
+    assert!(!ctx.contains(&repo.display().to_string()), "{ctx}");
+    // and the zone gate is told which folder to keep shell commands out of
+    let out = fx.ok(&["pi", "1", "--dry-run"]);
+    assert!(out.contains(&format!("KYBER_REPO={}", repo.display())), "{out}");
 }

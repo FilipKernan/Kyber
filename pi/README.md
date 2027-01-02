@@ -47,7 +47,11 @@ $R pi 007          # stage 02: Pi scaffolds in ~/kyber/worktrees/task-007
 $R list            # the queue
 ```
 
-What `advance` checks, on top of the `## Gate` boxes you tick:
+For delegate-only work triaged `trivial` or `standard`, the runner ticks the `## Gate` boxes its own checks cover (classification, spec, `FB:`, predictions, and tests when `--test` is set). `trivial` also covers the scaffold review and quiz boxes. Own-zone and `deep` tasks are ticked by you.
+
+Pi closes by itself once stage 01, 02 or 03 has written its `out.md`. The quiz stays open until you `/quit`.
+
+What `advance` checks, on top of the other `## Gate` boxes:
 
 | Leaving | Runner checks |
 |---|---|
@@ -59,6 +63,10 @@ What `advance` checks, on top of the `## Gate` boxes you tick:
 
 `advance` copies the earlier `out.md` files into the next stage (`brief.md`, `scaffold.md`, `impl.md`, `quiz.md`) and writes `diff.patch` for the quiz, so no stage needs to open another stage's folder. Leaving 01 with an Own path marks the spec approved, because you ticked that box.
 
+## Hands-off: `kyber-task auto <id>`
+
+For delegate work triaged `trivial` or `standard`. It runs stages 01 to 03, with a second, fresh Pi instance checking each one, fills in a missing triage, then commits, pushes and opens the pull request. The description holds every stage's `out.md` and the checker's verdicts. The scaffold review happens there instead of in Zed. It stops, and says why, on a shut gate, a `FAIL` verdict or Own-zone and `deep` work. Without an `origin` remote it only writes `pr.md` in the task folder. Rerun it to retry the stage it stopped on.
+
 ## The zone gate
 
 `kyber-task pi` starts Pi in the worktree with `-e extensions/zone-gate.ts` and `KYBER_TASK_DIR`, `KYBER_STAGE`, `KYBER_SPEC_APPROVED`, `KYBER_AGENT=1`. Before a tool runs, the extension blocks:
@@ -67,6 +75,7 @@ What `advance` checks, on top of the `## Gate` boxes you tick:
 - any change to a `HUMAN-OWNED` … `END HUMAN-OWNED` region, in any file (edits are simulated first)
 - reading other stage folders or other tasks; writing outside the current stage folder or into its `CONTEXT.md`
 - code changes in 01, 04 and 05
+- shell commands that name the repo the worktree came from
 - `git push`, `--no-verify` / `commit -n`, changing `core.hooksPath` or worktrees, editing `zones.yaml`
 
 Shell commands can still write files, so the runner sets the worktree's `core.hooksPath` to `pi/hooks/`. The pre-commit hook re-checks every commit made with `KYBER_AGENT=1` (Own-zone files, regions against HEAD, `zones.yaml`). Your own commits pass straight through. Commit your `HUMAN-OWNED` code yourself before asking Pi for more delegate work, so the hook compares against your version. The repo's own hooks don't run in task worktrees; add them to `pi/hooks/` if you need them.

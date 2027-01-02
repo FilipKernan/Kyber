@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  applyEdits, bashBlock, type Ctx, normalizeEdits, parseZones, readBlock, regionsBroken, writeBlock, zoneOf,
+  applyEdits, bashBlock, type Ctx, normalizeEdits, parseZones, readBlock, regionsBroken, stageDone, writeBlock,
+  zoneOf,
 } from "../extensions/zone-core.ts";
 
 const cases = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
@@ -68,4 +69,21 @@ test("bash rules", () => {
   for (const cmd of ["git commit -m 'scaffold'", "colcon test", "git status", "cat zones.yaml"]) {
     assert.equal(bashBlock(c, cmd), null, cmd);
   }
+});
+
+test("Pi exits by itself only once a brief, scaffold or impl stage has written its result", () => {
+  const done = { stage: "01_brief", aborted: false, before: "# Brief\n", now: "# Brief\nfilled\n" };
+  assert.equal(stageDone(done), true);
+  assert.equal(stageDone({ ...done, now: done.before }), false); // asked a question, or failed
+  assert.equal(stageDone({ ...done, aborted: true }), false); // you pressed Escape
+  assert.equal(stageDone({ ...done, stage: "04_quiz" }), false); // the quiz is a conversation
+});
+
+test("bash stays out of the repo the worktree came from", () => {
+  const c = { ...ctx("03_impl"), repo: "/h/proj" };
+  for (const cmd of ["cd /h/proj && echo x > calc.py", "cat > /h/proj/calc.py", "sed -i s/a/b/ '/h/proj/calc.py'"]) {
+    assert.match(bashBlock(c, cmd) ?? "", /\/w\/task-1/, cmd);
+  }
+  assert.equal(bashBlock(c, "cat /h/proj-notes/x"), null);
+  assert.equal(bashBlock(c, "python3 -m unittest"), null);
 });

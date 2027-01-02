@@ -24,7 +24,7 @@ flowchart TB
 ./scripts/kyber-up.sh matrix    # step 2, on the machine that keeps the gateway
 ./scripts/kyber-up.sh mcp       # step 3: browser, paper store, MCP gateway; lab opens an arXiv page
 ./scripts/kyber-up.sh scout     # Scout joins Matrix and files one paper
-./scripts/kyber-up.sh pi        # one tiny task through Pi; re-run after each stage
+./scripts/kyber-up.sh pi        # one tiny task through Pi, checked by a second model
 ./scripts/kyber-models.sh       # after step 1: kyber-daily / heavy / overnight
 ./scripts/kyber-up.sh service   # start at boot and restart after a crash (run last)
 ```

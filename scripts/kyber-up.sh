@@ -5,7 +5,7 @@
 #   ./scripts/kyber-up.sh matrix    step 2, on the machine that keeps the gateway (the rig once it exists)
 #   ./scripts/kyber-up.sh mcp       step 3: browser + paper store + Docker MCP Gateway; lab opens an arXiv page
 #   ./scripts/kyber-up.sh scout [arxiv-link]   create Scout, join it to Matrix, file one paper
-#   ./scripts/kyber-up.sh pi [again]           one tiny task through Pi; re-run after each stage
+#   ./scripts/kyber-up.sh pi                   one tiny task through Pi, checked by a second model
 #   ./scripts/kyber-up.sh trace [session.jsonl]  every model call of the saved tests, to spot a loop
 #   ./scripts/kyber-up.sh service   make all of it start at boot and restart after a crash
 #                                   (also: service status, service uninstall)
@@ -717,12 +717,11 @@ make_smoke_repo() {
     die "couldn't create the smoke repo in $1"
 }
 
-task_stage() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["stage"])' "$1"; }
 
 cmd_pi() {
   need_pi
   local repo="${KYBER_PI_SMOKE_REPO:-$HOME/kyber/pi-smoke-repo}" tasks="${KYBER_TASKS_DIR:-$HOME/kyber/tasks}"
-  local state="$tasks/task-$PI_TASK/state.json" stage marker
+  local state="$tasks/task-$PI_TASK/state.json"
   # Pi gets its own settings folder that only knows the local model, so nothing of yours is
   # changed and no task can end up on a cloud model.
   export PI_CODING_AGENT_DIR="$STATE/pi-agent"
@@ -736,32 +735,9 @@ cmd_pi() {
       --repo "$repo" --test "python3 -m unittest -q" | sed 's/^/   /' || die "couldn't create the task (above)"
   fi
 
-  stage="$(task_stage "$state")"
-  if [[ "${1:-}" != again && "$stage" != "done" ]] && "$KYBER_TASK" check "$PI_TASK" >/dev/null 2>&1; then
-    "$KYBER_TASK" advance "$PI_TASK" | sed 's/^/   /' || die "couldn't move to the next stage (above)"
-    stage="$(task_stage "$state")"
-  fi
-  if [[ "$stage" == "done" ]]; then
-    say "Task done: all five stages passed"
-    echo "   Log what went wrong in docs/model-log.md (ICM stage test column)."
-    return
-  fi
-
-  say "Stage $stage"
-  marker="$STATE/pi-$PI_TASK-$stage"
-  if [[ "${1:-}" == again || ! -f "$marker" ]]; then
-    rm -f "$marker"
-    echo "   Pi opens now. When it has finished writing, type /quit to come back here."
-    "$KYBER_TASK" pi "$PI_TASK" || die "Pi ended with an error (above). Check the model server: $0 status"
-    touch "$marker"
-  fi
-  if "$KYBER_TASK" check "$PI_TASK" | sed 's/^/   /'; then
-    ok "the gate is open. Run '$0 pi' to move on."
-  else
-    echo "   Your turn: read and edit $tasks/task-$PI_TASK/$stage/out.md,"
-    echo "   and tick the gate boxes in $tasks/task-$PI_TASK/$stage/CONTEXT.md."
-    echo "   Then run '$0 pi' again. If Pi's output was no good: '$0 pi again'."
-  fi
+  say "Running the task"
+  "$KYBER_TASK" auto "$PI_TASK" || die "the task didn't get through (above). To try that stage again: $0 pi"
+  ok "done. The change and every stage's result: $tasks/task-$PI_TASK/pr.md"
 }
 
 # ----------------------------------------------------------------------------- misc
@@ -821,6 +797,6 @@ case "${1:-}" in
   trace)   shift; cmd_trace "$@" ;;
   mcp)     cmd_mcp ;;
   scout)   shift; cmd_scout "$@" ;;
-  pi)      shift; cmd_pi "$@" ;;
+  pi)      cmd_pi ;;
   *) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -6,6 +6,7 @@
 //!   kyber-task check <id>           gate checks only (exit 1 if any fail)
 //!   kyber-task advance <id>         pass the gate: copy outputs forward, move to the next stage
 //!   kyber-task pi <id> [--dry-run]  start Pi on the current stage, in the worktree, with the zone gate
+//!   kyber-task auto <id>            delegate work: stages 01 to 03, checked, then a pull request
 //!   kyber-task pre-commit           the git hook's check for agent commits
 //!
 //! Folders (override with env):
@@ -18,6 +19,7 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use kyber_task::auto::auto;
 use kyber_task::hook::pre_commit_problems;
 use kyber_task::task::{NewTask, Paths, PiLaunch, advance, checks, create, pi_command, show_cmd, waits_on};
 
@@ -59,6 +61,8 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Delegate work only: run stages 01 to 03, have a second model check each, open the pull request
+    Auto { id: String },
     /// Check staged changes of an agent commit (run by pi/hooks/pre-commit)
     PreCommit,
 }
@@ -203,6 +207,10 @@ fn run() -> Result<ExitCode> {
                 let err = Command::new(&cmd[0]).args(&cmd[1..]).envs(env).current_dir(cwd).exec();
                 bail!("couldn't start {}: {err}", cmd[0]);
             }
+        }
+        Cmd::Auto { id } => {
+            let st = paths.load(&id)?;
+            auto(&paths, st, &std::env::current_exe()?)?;
         }
         Cmd::PreCommit => {
             if std::env::var("KYBER_AGENT").as_deref() != Ok("1") {
