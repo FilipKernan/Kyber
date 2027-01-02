@@ -339,6 +339,7 @@ fn delegate_task_needs_no_hand_ticks() {
         })
     };
     brief("trivial");
+    std::fs::write(fx.root.join("wt/task-1/tools/y.py"), "B = 1\n").unwrap(); // the task's work
     for stage in ["01_brief", "02_scaffold", "03_impl"] {
         fx.ok(&["advance", "1"]);
         let ctx = std::fs::read_to_string(fx.tdir(&format!("{stage}/CONTEXT.md"))).unwrap();
