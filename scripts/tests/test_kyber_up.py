@@ -47,7 +47,8 @@ a = " ".join(sys.argv[1:])
 if os.environ.get("STUB_HLOG"):
     with open(os.environ["STUB_HLOG"], "a") as f: f.write(a + "\\n")
 if "config get model.base_url" in a:
-    print(os.environ.get("STUB_BASE_URL", ""))
+    lab = os.environ.get("STUB_LAB_URL") if "-p kyber-lab " in a else None
+    print(lab or os.environ.get("STUB_BASE_URL", ""))
 elif "sessions export" in a:
     sid = sys.argv[sys.argv.index("--session-id") + 1]
     with open(sys.argv[sys.argv.index("export") + 1], "w") as f:
@@ -580,6 +581,16 @@ class StepTests(KyberUpTests):
         self.assertIn("-p scout tools disable --platform matrix terminal code_execution file", calls.read_text())
         self.assertIn("matrix hermes-env scout", self.tool_calls())
 
+    # With fixed names set up (kyber-lab on the proxy), a new Scout must not go round them.
+    def test_scout_follows_lab_onto_the_fixed_names(self):
+        self.assertEqual(self.mcp().returncode, 0)
+        self.with_matrix()
+        r = self.up("scout", STUB_LAB_URL="http://127.0.0.1:8090/v1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = (self.tmp / "hermes-calls").read_text()
+        self.assertIn("-p scout config set model.base_url http://127.0.0.1:8090/v1", calls)
+        self.assertIn("-p scout config set model.default kyber-daily", calls)
+
     def test_scout_is_not_done_when_nothing_was_stored(self):
         self.assertEqual(self.mcp().returncode, 0)
         r = self.up("scout", STUB_NO_FILE="1")
@@ -663,6 +674,14 @@ class PiTests(KyberUpTests):
         self.assertIn(str(self.port), (agent / "models.json").read_text())
         self.assertIn("tick: Every touched path", r.stdout)
         self.assertIn("task-smoke1/01_brief", r.stdout)
+
+    def test_pi_uses_the_fixed_names_when_lab_does(self):
+        r = self.pi(STUB_LAB_URL="http://127.0.0.1:8090/v1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        models = json.loads((self.tmp / "state/kyber/pi-agent/models.json").read_text())
+        provider = models["providers"]["kyber-local"]
+        self.assertEqual(provider["baseUrl"], "http://127.0.0.1:8090/v1")
+        self.assertEqual(provider["models"][0]["id"], "kyber-daily")
 
     def test_rerun_with_the_gate_shut_does_not_run_the_stage_again(self):
         self.pi()

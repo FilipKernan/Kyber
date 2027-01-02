@@ -242,6 +242,13 @@ speed() {
 
 on_proxy() { [[ "$(hermes -p "$1" config get model.base_url 2>/dev/null)" == "$PROXY_URL" ]]; }
 
+# What a new agent or Pi should talk to: the fixed names if kyber-lab already uses them
+# (scripts/kyber-models.sh), else the model server itself. Sets USE_URL and USE_MODEL.
+model_target() {
+  USE_URL="$BASE_URL" USE_MODEL="$KYBER_ALIAS"
+  if have hermes && on_proxy "$KYBER_PROFILE"; then USE_URL="$PROXY_URL" USE_MODEL=kyber-daily; fi
+}
+
 # Small models do better with every tool listed up front than with Hermes' tool search,
 # which adds a look-up call or two before each real one.
 all_tools_upfront() { hermes -p "$1" config set tools.tool_search.enabled off >/dev/null; }
@@ -572,9 +579,10 @@ cmd_scout() {
   "$KYBER_MCP" --backend docker hermes-env | sed 's/^/   /' || die "couldn't write the gateway keys into Hermes"
   if on_proxy scout; then ok "model settings left alone (endpoint proxy)"
   else
+    model_target
     hermes -p scout config set model.provider custom >/dev/null
-    hermes -p scout config set model.base_url "$BASE_URL" >/dev/null
-    hermes -p scout config set model.default "$KYBER_ALIAS" >/dev/null
+    hermes -p scout config set model.base_url "$USE_URL" >/dev/null
+    hermes -p scout config set model.default "$USE_MODEL" >/dev/null
   fi
   all_tools_upfront scout
   # Scout reads web pages, and until step 4 gives it a sandbox its shell would be this machine.
@@ -664,7 +672,8 @@ cmd_pi() {
   # Pi gets its own settings folder that only knows the local model, so nothing of yours is
   # changed and no task can end up on a cloud model.
   export PI_CODING_AGENT_DIR="$STATE/pi-agent"
-  steps pi-config "$PI_CODING_AGENT_DIR" "$BASE_URL" "$KYBER_ALIAS" "$KYBER_CTX"
+  model_target
+  steps pi-config "$PI_CODING_AGENT_DIR" "$USE_URL" "$USE_MODEL" "$KYBER_CTX"
 
   if [[ ! -f "$state" ]]; then
     say "New task"
