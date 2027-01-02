@@ -22,8 +22,9 @@ flowchart LR
 | Server name | The host's MagicDNS name, e.g. `kyber-rig.tailXXXX.ts.net` | Override with `KYBER_MATRIX_FQDN`. **Can't be changed later** without a new server, so run step 2 on the machine that will host it long-term, or accept a rebuild when the rig arrives. |
 | Accounts | One per bot + `@monitor` + `@lab` + you | A multiplexed Hermes gateway refuses two agents with the same bot token. |
 | Who can talk to bots | Only `@filip` (`MATRIX_ALLOWED_USERS`) | Plus `MATRIX_ALLOWED_ROOMS` = `#kyber`; DMs are always allowed for allowed users. |
-| Rooms | `#kyber` (bots' home room, cron output lands here), `#kyber-ops` (rig alerts) | Bots need an @mention in `#kyber`. |
-| E2EE | Off | Traffic is already WireGuard + TLS and never leaves your tailnet. Turning it on needs `libolm` (`hermes pm install --extra matrix-e2ee`) and `MATRIX_E2EE_MODE=required`. |
+| Rooms | `#kyber` (bots' home room, cron output lands here), `#kyber-ops` (rig alerts), one direct chat per bot | Bots need an @mention in `#kyber`, not in a direct chat. |
+| Whose bot | `filip` | An `owner` on a bot in `accounts.toml` gives its direct chat, and the right to talk to it, to another human account. |
+| E2EE | Off, also in direct chats | Traffic is already WireGuard + TLS and never leaves your tailnet, and the server holding the messages is the machine holding the bots' keys and logs. Turning it on means a crypto store and a device to verify for every bot (`hermes pm install --extra matrix-e2ee`, `MATRIX_E2EE_MODE=required`), and `kyber-route harvest` couldn't read the direct chats. |
 | Approvals | Hermes default: reactions in Matrix, bound to the requester | Dangerous commands and untrusted-MCP writes ask you with a reaction prompt. |
 | Tokens | `~/.config/kyber/matrix/*.json`, mode 600 | Never in the repo. Bot passwords are random and not kept; the token is the credential. |
 
@@ -36,7 +37,8 @@ flowchart LR
 gateway/setup-homeserver.sh
 
 # 2. Accounts (asks for your own password once) and rooms. `rooms` joins every bot to #kyber with the
-#    bot's own token (Hermes ignores invites from anyone but you); rerun it to repair a missing one.
+#    bot's own token (Hermes ignores invites from anyone but you) and makes your direct chat with each
+#    bot whose Hermes agent exists. Rerun it after adding agents, or to repair a room.
 python3 gateway/kyber_matrix.py accounts
 python3 gateway/kyber_matrix.py rooms
 python3 gateway/kyber_matrix.py status
@@ -48,15 +50,16 @@ python3 gateway/kyber_matrix.py hermes-env
 hermes gateway run            # foreground first; then: hermes gateway install && hermes gateway start
 ```
 
-Then in Element (phone or desktop): homeserver `https://<your MagicDNS name>`, sign in as `filip`, accept the two room invites, and write `@lab hello` in `#kyber`.
+Then in Element (phone or desktop): homeserver `https://<your MagicDNS name>`, sign in as `filip`, accept the two room invites, and write `@lab hello` in `#kyber`. Your direct chat with `@lab` is already under People; no mention needed there.
 
-**Don't DM the bots yet.** Element encrypts new DMs, the bots run with E2EE off and can't read them, and [Element X ignores the server setting](https://github.com/element-hq/element-meta/issues/3280) that would turn that default off. `#kyber` is not encrypted.
+**Use the direct chats `rooms` made.** Element encrypts the ones it makes itself, and the bots (E2EE off) can't read those. If you started one before, leave it in Element, or Element may keep opening it when you message the bot. If you leave a bot's chat by mistake, rerun `rooms` to get a new one.
 
 ## Done when
 
 - [ ] `python3 gateway/kyber_matrix.py check` passes
 - [ ] `curl https://<MagicDNS name>/_matrix/client/versions` works from your phone's tailnet, not from outside it
 - [ ] `@lab hello` in `#kyber` gets an answer from the step 1 local model
+- [ ] `hello` in your direct chat with `@lab` gets an answer
 - [ ] A message from any account other than `@filip` gets no answer
 - [ ] `echo test | python3 gateway/kyber_matrix.py send` shows a notice in `#kyber-ops`, and no bot replies to it
 - [ ] Rig monitor: `alerts.command` set in `rig/monitor/config.toml` and one forced alert arrives

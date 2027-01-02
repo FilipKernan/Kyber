@@ -5,7 +5,7 @@ Stdlib only (Python 3.11+). Talks to Synapse on 127.0.0.1 for admin calls.
 
   kyber_matrix.py check                 test the public URLs a phone uses
   kyber_matrix.py accounts              register every account in accounts.toml (skips existing)
-  kyber_matrix.py rooms                 create the "kyber" and "kyber-ops" rooms, invite, join the bots
+  kyber_matrix.py rooms                 create "kyber", "kyber-ops" and one direct chat per bot, join the bots
   kyber_matrix.py hermes-env [NAME...]  write MATRIX_* into each bot's Hermes agent .env
   kyber_matrix.py send [--room ops]     post stdin as an m.notice (rig monitor alerts)
   kyber_matrix.py status                list saved accounts and rooms
@@ -43,6 +43,7 @@ SECRETS = Path(os.environ.get("KYBER_MATRIX_SECRETS", "~/.config/kyber/matrix"))
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
 HOMESERVER_YAML = Path(os.environ.get("KYBER_HOMESERVER_YAML", HERE / "data" / "homeserver.yaml"))
 ROOMS = {"kyber": "Kyber bots", "ops": "Kyber ops (rig alerts)"}
+OWNER = "filip"  # whose bot it is, unless accounts.toml gives the bot another "owner"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -163,7 +164,11 @@ def cmd_accounts(_args) -> None:
         print(f"  {name}: registered {res['user_id']}")
 
 
-def join_bots(room: str, names: list[str], owner_token: str) -> list[str]:
+def owner_of(acct: dict) -> dict:
+    return load_account(acct.get("owner", OWNER))
+
+
+def join_bots(room: str, names: list[str], inviter_token: str, where: str = "#kyber") -> list[str]:
     """Join each bot to the room with its own token; returns why any of them is still outside.
 
     An invite isn't enough: Hermes only accepts one from MATRIX_ALLOWED_USERS (you), and
@@ -181,20 +186,58 @@ def join_bots(room: str, names: list[str], owner_token: str) -> list[str]:
             join()
         except SystemExit:
             try:  # no invite waiting (an earlier one was declined, or the bot is new)
-                api("POST", f"{path}/invite", {"user_id": bot["user_id"]}, token=owner_token)
+                api("POST", f"{path}/invite", {"user_id": bot["user_id"]}, token=inviter_token)
                 join()
             except SystemExit as e:
                 why[name] = f" ({e})"
-    inside = api("GET", f"{path}/joined_members", token=owner_token)["joined"]
-    return [f"{n}: not in #kyber{why.get(n, '')}" for n in names if load_account(n)["user_id"] not in inside]
+    inside = api("GET", f"{path}/joined_members", token=inviter_token)["joined"]
+    return [f"{n}: not in {where}{why.get(n, '')}" for n in names if load_account(n)["user_id"] not in inside]
+
+
+def list_as_direct(person: dict, bot_id: str, room: str, old: str | None) -> None:
+    """Record the room in the person's m.direct, which is what files it under People in Element."""
+    path = f"/_matrix/client/v3/user/{urllib.parse.quote(person['user_id'])}/account_data/m.direct"
+    try:
+        direct = api("GET", path, token=person["access_token"])
+    except SystemExit as e:
+        if "-> 404" not in str(e):  # anything else, and writing would drop their other chats
+            raise
+        direct = {}
+    have = direct.get(bot_id, [])
+    want = [r for r in have if r not in (old, room)] + [room]
+    if want != have:
+        api("PUT", path, {**direct, bot_id: want}, token=person["access_token"])
+
+
+def direct_chat(acct: dict, rooms: dict, rooms_path: Path) -> list[str]:
+    """A two-person, unencrypted room for the bot and its owner; returns what's wrong with it.
+
+    Element encrypts the direct chats it makes, which the bots (E2EE off) can't read. So we make
+    the room here, as the owner, and Element reuses it when they message the bot.
+    """
+    name = acct["name"]
+    person, bot = owner_of(acct), load_account(name)
+    saved = rooms.setdefault("direct", {})
+    old = saved.get(name)
+    mine = api("GET", "/_matrix/client/v3/joined_rooms", token=person["access_token"])["joined_rooms"]
+    if old not in mine:  # never made, or you left it
+        saved[name] = api("POST", "/_matrix/client/v3/createRoom", {
+            "preset": "private_chat", "is_direct": True, "invite": [bot["user_id"]],
+        }, token=person["access_token"])["room_id"]
+        save_json(rooms_path, rooms)  # now, so a rerun after a later failure doesn't make it twice
+        print(f"  {name}: created a direct chat {saved[name]}")
+    wrong = join_bots(saved[name], [name], person["access_token"], where="your direct chat")
+    list_as_direct(person, bot["user_id"], saved[name], old)
+    return wrong
 
 
 def cmd_rooms(_args) -> None:
     rooms_path = SECRETS / "rooms.json"
     rooms = json.loads(rooms_path.read_text()) if rooms_path.exists() else {}
     owner = load_account("monitor")
-    filip = load_account("filip")["user_id"]
-    names = [a["name"] for a in load_accounts() if a.get("profile") and account_file(a["name"]).exists()]
+    filip = load_account(OWNER)["user_id"]
+    accounts = [a for a in load_accounts() if a.get("profile") and account_file(a["name"]).exists()]
+    names = [a["name"] for a in accounts]
     bots = [load_account(n)["user_id"] for n in names]
     for key, title in ROOMS.items():
         if key in rooms:
@@ -212,15 +255,21 @@ def cmd_rooms(_args) -> None:
         print(f"  {key}: created {res['room_id']} (accept the invite in Element)")
     # Every run, so a rerun repairs a room whose bots never got in.
     outside = join_bots(rooms["kyber"], names, owner["access_token"])
+    if not outside:
+        print(f"  kyber: {len(names)} bots joined")
+    # Only bots whose Hermes agent exists: nothing would answer the others.
+    for acct in accounts:
+        if agent_env_path(acct["profile"]).parent.exists():
+            outside += direct_chat(acct, rooms, rooms_path)
+        else:
+            print(f"  {acct['name']}: no direct chat yet, Hermes agent '{acct['profile']}' doesn't exist")
     if outside:
         sys.exit("\n".join(outside))
-    print(f"  kyber: {len(names)} bots joined")
 
 
 def cmd_hermes_env(args) -> None:
     rooms_path = SECRETS / "rooms.json"
     rooms = json.loads(rooms_path.read_text()) if rooms_path.exists() else {}
-    filip = load_account("filip")["user_id"]
     wanted = set(args.names)
     for acct in load_accounts():
         profile = acct.get("profile")
@@ -235,7 +284,7 @@ def cmd_hermes_env(args) -> None:
             "MATRIX_HOMESERVER": public_url(),
             "MATRIX_ACCESS_TOKEN": a["access_token"],
             "MATRIX_USER_ID": a["user_id"],
-            "MATRIX_ALLOWED_USERS": filip,          # only you can start a turn
+            "MATRIX_ALLOWED_USERS": owner_of(acct)["user_id"],  # only its owner can start a turn
             "MATRIX_E2EE_MODE": "off",              # tailnet + TLS already; see README
         }
         if "kyber" in rooms:
