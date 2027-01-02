@@ -63,6 +63,10 @@ What `advance` checks, on top of the other `## Gate` boxes:
 
 `advance` copies the earlier `out.md` files into the next stage (`brief.md`, `scaffold.md`, `impl.md`, `quiz.md`) and writes `diff.patch` for the quiz, so no stage needs to open another stage's folder. Leaving 01 with an Own path marks the spec approved, because you ticked that box.
 
+## Hands-off: `kyber-task auto <id>`
+
+For delegate work triaged `trivial` or `standard`. It runs stages 01 to 03, with a second, fresh Pi instance checking each one, fills in a missing triage, then commits, pushes and opens the pull request. The description holds every stage's `out.md` and the checker's verdicts. The scaffold review happens there instead of in Zed. It stops, and says why, on a shut gate, a `FAIL` verdict or Own-zone and `deep` work. Without an `origin` remote it only writes `pr.md` in the task folder. Rerun it to retry the stage it stopped on.
+
 ## The zone gate
 
 `kyber-task pi` starts Pi in the worktree with `-e extensions/zone-gate.ts` and `KYBER_TASK_DIR`, `KYBER_STAGE`, `KYBER_SPEC_APPROVED`, `KYBER_AGENT=1`. Before a tool runs, the extension blocks:

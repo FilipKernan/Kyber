@@ -25,7 +25,7 @@ git checkout main && git pull
 ./scripts/kyber-up.sh pi    # builds kyber-task, writes Pi's local-only settings, runs the built-in smoke task
 ```
 
-Run `./scripts/kyber-up.sh pi` again after each stage until it says the task is done. If the smoke task fails, stop there: these tasks are harder.
+It runs the whole task by itself. If it fails, stop there: these tasks are harder.
 
 Then, in every new terminal, from the checkout:
 
@@ -61,44 +61,25 @@ kyber-task new t6 'Test field and unticked' 'Create pi/runner/tests/parse.rs wit
 
 ## Push one task through Pi
 
-Start with `t1`. Change `ID` for the others.
+Start with `t1`.
 
 ```bash
-ID=t1; T=~/kyber/tasks/task-$ID; W=~/kyber/worktrees/task-$ID
-
-kyber-task pi $ID                 # stage 01 (brief). Pi closes by itself when out.md is written.
-cat $T/01_brief/out.md            # read it; fix it by hand if wrong, and note that you did
-kyber-task advance $ID
-
-kyber-task pi $ID                 # stage 02 (scaffold). A trivial task may be finished here.
-git -C $W status --short && git -C $W diff
-kyber-task advance $ID
-
-kyber-task pi $ID                 # stage 03 (implement). Skip if the diff is already right.
-kyber-task advance $ID            # runs --test
+kyber-task auto t1
 ```
 
-`advance` refuses and says why if a gate is shut. It ticks the boxes it can check itself. If a task is triaged `standard`, tick "Reviewed in Zed" in `$T/02_scaffold/CONTEXT.md` yourself. `deep` means every box is yours. Once stage 03 has passed, open the PR yourself. The zone gate blocks Pi from pushing.
-
-```bash
-git -C $W status --short          # check that only the task's files changed
-git -C $W add -A && git -C $W commit -m "Tiny task $ID (written by the local model)"
-git -C $W push -u origin kyber/task-$ID
-(cd $W && gh pr create --fill)    # without gh: open the link that git push printed
-```
-
-Stages 04 (quiz) and 05 (merge) can be left: merge the PR on GitHub if you want the change.
+It runs stages 01 to 03, has a second model instance check each one, commits, pushes `kyber/task-t1` and opens the PR with `gh`. The PR description holds the stage results and verdicts, so send Claude the PR number to review it. Without `gh` it pushes and tells you where the description is. It stops and says why when a stage doesn't pass; run it again to retry that stage.
 
 ## If it stalls, paste back
 
 ```bash
+ID=t1; T=~/kyber/tasks/task-$ID; W=~/kyber/worktrees/task-$ID
 kyber-task show $ID
 cat $T/*/out.md
 git -C $W status --short; git -C $W diff
 tail -c 3000 "$(find $PI_CODING_AGENT_DIR/sessions -name '*.jsonl' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)"
 ```
 
-Also say what was on screen: still generating, waiting for you, or looping. If Pi stays open, it hasn't written `out.md`: answer it or `/quit`. To redo a stage, run `kyber-task pi $ID` again. To start a task over:
+Also say what was on screen: still generating, waiting for you, or looping. To start a task over:
 
 ```bash
 git worktree remove --force $W; git branch -D kyber/task-$ID; rm -rf $T    # then rerun its `new` command
@@ -112,7 +93,8 @@ These are predictions. No task here has been run with a local model.
 |---|---|
 | Tool calls show up as text, nothing changes | Server or chat template, not task size. Check `--jinja` and the llama.cpp build |
 | Answers in chat, `out.md` stays empty | Can't follow the stage contract. The most likely first failure |
-| Gate: `set **Triage:**` or a zone mismatch | Didn't fill the brief template exactly |
+| Gate: no paths listed, or a zone mismatch | Didn't fill the brief template |
+| `VERDICT: FAIL` that makes no sense | The checker is the same small model. Read the stage's `out.md` yourself |
 | "Kyber zone gate:" blocks repeating | Doesn't adjust after a refusal (wrong stage folder, code in stage 01) |
 | Edit fails again and again | Can't quote the old text exactly. Likely in `main.rs` and long test files |
 | Changes extra files or does stage 03 work in 01 | Doesn't stay inside its stage (the spec's open ICM question) |
