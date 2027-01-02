@@ -140,8 +140,33 @@ names:
             .env_remove("XDG_STATE_HOME")
             .env("KYBER_ROSTER", self.path("roster.yaml"))
             .env("HERMES_BIN", self.path("hermes"))
+            .env("KYBER_SYSTEMCTL", self.systemctl())
             .output()
             .unwrap()
+    }
+
+    /// `false` (no service) unless a test installed a fake.
+    fn systemctl(&self) -> PathBuf {
+        let fake = self.path("systemctl");
+        if fake.exists() { fake } else { PathBuf::from("false") }
+    }
+
+    /// A kyber-models.service that is running: `restart` and `stop` drive a real `serve`.
+    fn install_service(&self) {
+        let (bin, home) = (env!("CARGO_BIN_EXE_kyber-models"), self.home.path().display());
+        let script = format!(
+            r#"#!/bin/sh
+echo "$*" >>"{home}/systemctl.calls"
+stop() {{ [ -f "{home}/service.pid" ] && kill "$(cat "{home}/service.pid")" && rm "{home}/service.pid"; sleep 0.2; }}
+case "$2" in
+  restart) stop; KYBER_ROSTER="{home}/roster.yaml" "{bin}" serve >/dev/null 2>&1 </dev/null & echo $! >"{home}/service.pid" ;;
+  stop) stop ;;
+esac
+exit 0
+"#
+        );
+        fs::write(self.path("systemctl"), script).unwrap();
+        fs::set_permissions(self.path("systemctl"), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -277,4 +302,19 @@ fn stop_stops_the_proxy() {
     w.ok(&["stop"]);
     assert!(TcpListener::bind(("127.0.0.1", w.port)).is_ok());
     assert!(!w.run(&["check"]).status.success());
+}
+
+// With kyber-models.service installed, systemd owns the proxy: starting a second one here
+// would fail on the taken port, and killing it would only make systemd bring it back.
+#[test]
+fn with_the_service_active_setup_restarts_it_and_stop_stops_it() {
+    let w = World::new(backend());
+    w.install_service();
+    let text = w.ok(&["setup"]);
+    assert!(text.contains("service"), "{text}");
+    let calls = || fs::read_to_string(w.path("systemctl.calls")).unwrap();
+    assert!(calls().contains("--user restart kyber-models.service"), "{}", calls());
+    assert!(!w.path(".local/state/kyber/models.pid").exists());
+    assert!(w.ok(&["stop"]).contains("stopped"));
+    assert!(calls().contains("--user stop kyber-models.service"), "{}", calls());
 }

@@ -58,7 +58,7 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 
 ## Fixed model names
 
-After step 1 works, run `./scripts/kyber-models.sh`. Hermes and Pi then ask for `kyber-daily`, so changing the model or engine needs no change in them. See [`models/`](../models/README.md).
+After step 1 works, run `./scripts/kyber-models.sh`, and `./scripts/kyber-up.sh service` so it all starts at boot. Hermes and Pi then ask for `kyber-daily`, so changing the model or engine needs no change in them. See [`models/`](../models/README.md).
 
 ## Optional: forge proxy for small models
 

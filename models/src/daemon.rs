@@ -14,6 +14,26 @@ use crate::setup::listed_names;
 use crate::{NAMES, Roster};
 
 const STEP: Duration = Duration::from_millis(100);
+const SERVICE: &str = "kyber-models.service";
+
+/// `systemctl --user ACTION kyber-models.service`; true if it worked.
+fn systemctl(action: &[&str]) -> bool {
+    let bin = std::env::var("KYBER_SYSTEMCTL").unwrap_or_else(|_| "systemctl".into());
+    Command::new(bin)
+        .arg("--user")
+        .args(action)
+        .arg(SERVICE)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn service_active() -> bool {
+    systemctl(&["is-active", "--quiet"])
+}
+
+fn answers(roster: &Roster) -> bool {
+    listed_names(&url(roster)).is_ok_and(|names| names == NAMES)
+}
 
 pub struct Daemon {
     /// `${XDG_STATE_HOME:-~/.local/state}/kyber`
@@ -45,6 +65,19 @@ impl Daemon {
     /// Start the proxy, or restart it if the roster or the binary changed. Returns what it did.
     pub fn start(&self, roster: &Roster, roster_text: &str) -> Result<&'static str> {
         fs::create_dir_all(&self.state)?;
+        if service_active() {
+            // Restarted every time, so it serves the current roster and binary.
+            if !systemctl(&["restart"]) {
+                bail!("couldn't restart {SERVICE}; see journalctl --user -u {SERVICE}");
+            }
+            for _ in 0..100 {
+                if answers(roster) {
+                    return Ok("restarted the service");
+                }
+                sleep(STEP);
+            }
+            bail!("{SERVICE} didn't answer; see journalctl --user -u {SERVICE}");
+        }
         let want = self.fingerprint(roster_text)?;
         let have = self.state.join("models.roster");
         if self.running().is_some() && fs::read_to_string(&have).ok().as_deref() == Some(&want) {
@@ -73,7 +106,7 @@ impl Daemon {
             if let Some(status) = child.try_wait()? {
                 bail!("the proxy exited ({status}):\n{}", tail(&log_path));
             }
-            if listed_names(&url(roster)).is_ok_and(|names| names == NAMES) {
+            if answers(roster) {
                 fs::write(have, want)?;
                 return Ok(if restarted { "restarted" } else { "started" });
             }
@@ -84,6 +117,12 @@ impl Daemon {
 
     /// Stop the proxy we started. Returns whether there was one.
     pub fn stop(&self) -> Result<bool> {
+        if service_active() {
+            if !systemctl(&["stop"]) {
+                bail!("couldn't stop {SERVICE}");
+            }
+            return Ok(true);
+        }
         let Some(pid) = self.running() else {
             return Ok(false);
         };

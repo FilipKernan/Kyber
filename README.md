@@ -26,9 +26,29 @@ flowchart TB
 ./scripts/kyber-up.sh scout     # Scout joins Matrix and files one paper
 ./scripts/kyber-up.sh pi        # one tiny task through Pi; re-run after each stage
 ./scripts/kyber-models.sh       # after step 1: kyber-daily / heavy / overnight
+./scripts/kyber-up.sh service   # start at boot and restart after a crash (run last)
 ```
 
 All are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
+
+## Keep it running
+
+`./scripts/kyber-up.sh service` turns what is set up on this machine into systemd user services. Run it again after setting up a new part, or after changing a setting (`KYBER_MODEL=... ./scripts/kyber-up.sh service`).
+
+| Part | Started at boot by | Installed when |
+|---|---|---|
+| Model server | `kyber-llama.service` | always |
+| Fixed model names | `kyber-models.service` | always |
+| MCP gateway | `kyber-mcp-gateway.service` | after `kyber-up.sh mcp` |
+| Rig monitor | `kyber-monitor.timer` (every minute) | `rig/monitor/config.toml` exists; remove your cron line |
+| Hermes (Matrix bots) | `hermes-gateway.service` (Hermes' own) | Hermes is installed |
+| Synapse, Playwright, papers | Docker (`restart: unless-stopped`) | their steps have run |
+| HTTPS on the tailnet | `tailscale serve --bg` (step 2) | Tailscale is running |
+
+- `kyber-up.sh service status` shows what is running; `journalctl --user -u kyber-llama -f` follows a log.
+- `kyber-up.sh stop` stops the model server and gateway until the next boot; `kyber-up.sh service uninstall` removes the services.
+- Settings are kept in `~/.config/kyber/service.env`.
+- A crashed process is restarted. A hung one isn't; the rig monitor reports a model server that stops answering.
 
 ## Build order
 

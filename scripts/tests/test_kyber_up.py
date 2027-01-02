@@ -103,6 +103,14 @@ os.makedirs(d, exist_ok=True)
 with open(os.path.join(d, a[2]), "w") as f: f.write("weights")
 """
 
+# `systemctl --user ...`: the units named in STUB_ACTIVE are running; every call is recorded.
+SYSTEMCTL = """
+import os, sys
+a = sys.argv[1:]
+with open(os.environ["STUB_SYSTEMCTL"], "a") as f: f.write(" ".join(a) + "\\n")
+if "is-active" in a: sys.exit(0 if a[-1] in os.environ.get("STUB_ACTIVE", "").split() else 3)
+"""
+
 
 def free_port():
     with socket.socket() as s:
@@ -122,7 +130,8 @@ class KyberUpTests(unittest.TestCase):
         self.log.write_text("| Date | Model |\n|---|---|\n")
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO), ("curl", CURL), ("hf", HF)):
+        for name, body in (("llama-server", LLAMA), ("hermes", HERMES), ("cargo", CARGO), ("curl", CURL), ("hf", HF),
+                           ("systemctl", SYSTEMCTL)):
             p = bin_dir / name
             p.write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
             p.chmod(0o755)
@@ -134,7 +143,7 @@ class KyberUpTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                         HOME=str(self.tmp), XDG_STATE_HOME=str(self.tmp / "state"),
                         KYBER_PORT=str(self.port), STUB_STARTS=str(self.starts),
-                        REAL_CURL=shutil.which("curl"), STUB_DOWNLOADS=str(self.downloads), STUB_HF=str(self.hf),
+                        REAL_CURL=shutil.which("curl"), STUB_SYSTEMCTL=str(self.tmp / "systemctl-calls"), STUB_ACTIVE="", STUB_DOWNLOADS=str(self.downloads), STUB_HF=str(self.hf),
                         no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
         for k in ("KYBER_MODEL", "KYBER_ALIAS", "KYBER_PROFILE", "KYBER_DSPARK", "KYBER_MODELS", "LLAMA_SERVER"):
             self.env.pop(k, None)
@@ -230,6 +239,46 @@ class KyberUpTests(unittest.TestCase):
                                  KYBER_ALIAS="tiny")
         self.assertEqual(args[args.index("-m") + 1], str(other / "Tiny-Q4.gguf"))
         self.assertEqual(self.hf_calls(), [f"download someone/repo Tiny-Q4.gguf --local-dir {other}"])
+
+    def systemctl_calls(self):
+        log = self.tmp / "systemctl-calls"
+        return log.read_text().splitlines() if log.exists() else []
+
+    # What kyber-llama.service runs: the same server, in the foreground.
+    def test_serve_runs_the_model_server_in_the_foreground(self):
+        server = subprocess.Popen(["bash", str(self.root / "scripts" / "kyber-up.sh"), "serve"], env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(server.communicate)
+        self.addCleanup(server.kill)
+        args_file = Path(f"{self.starts}.args")
+        for _ in range(100):
+            if args_file.exists() or server.poll() is not None:
+                break
+            time.sleep(0.1)
+        self.assertIsNone(server.poll(), "serve must stay in the foreground")
+        self.assert_ornith_settings(json.loads(args_file.read_text()))
+        self.assertFalse((self.tmp / "state" / "kyber" / "llama-server.pid").exists())
+
+    def test_desktop_waits_for_the_service_instead_of_starting_a_second_server(self):
+        later = subprocess.Popen(["sh", "-c", 'sleep 2; exec "$0" --alias ornith-1.0-9b --port "$1"',
+                                  str(self.tmp / "bin" / "llama-server"), str(self.port)], env=self.env)
+        self.addCleanup(later.wait)
+        self.addCleanup(later.kill)
+        r = self.up(STUB_ACTIVE="kyber-llama.service")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.starts.read_text().split()), 1, "only the service's server")
+
+    def test_stop_stops_the_services(self):
+        r = self.up("stop", STUB_ACTIVE="kyber-llama.service kyber-mcp-gateway.service")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--user stop kyber-llama.service", self.systemctl_calls())
+        self.assertIn("--user stop kyber-mcp-gateway.service", self.systemctl_calls())
+
+    def test_matrix_step_restarts_a_running_hermes_service(self):
+        r = self.matrix(STUB_ACTIVE="hermes-gateway.service")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--user restart hermes-gateway.service", self.systemctl_calls())
+        self.assertNotIn("hermes gateway run", r.stdout)
 
     def test_dspark_is_refused_for_ornith(self):
         r = self.up(KYBER_MODEL="ornith", KYBER_DSPARK="1")
@@ -532,6 +581,21 @@ class StepTests(KyberUpTests):
         calls.write_text("")
         self.up("scout")
         self.assertIn("gateway stop", calls.read_text().split("tools disable --platform cron", 1)[1])
+
+    # With the services installed, `gateway stop` would leave the bots down until a reboot.
+    def test_mcp_restarts_the_services_instead_of_stopping_them(self):
+        self.started()
+        # The "service" gateway: already listening, as systemd would have it.
+        gateway = subprocess.Popen([sys.executable, self.env["STUB_GATEWAY"], self.env["STUB_MCP_PORT"]], env=self.env)
+        self.addCleanup(gateway.wait)
+        self.addCleanup(gateway.kill)
+        r = self.up("mcp", STUB_ACTIVE="kyber-mcp-gateway.service hermes-gateway.service",
+                    STUB_HLOG=str(self.tmp / "hermes-calls"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.systemctl_calls()
+        self.assertIn("--user restart kyber-mcp-gateway.service", calls)
+        self.assertIn("--user restart hermes-gateway.service", calls)
+        self.assertNotIn("gateway stop", (self.tmp / "hermes-calls").read_text())
 
     def test_mcp_needs_step_1_first(self):
         r = self.up("mcp")

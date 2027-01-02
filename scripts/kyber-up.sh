@@ -7,8 +7,10 @@
 #   ./scripts/kyber-up.sh scout [arxiv-link]   create Scout, join it to Matrix, file one paper
 #   ./scripts/kyber-up.sh pi [again]           one tiny task through Pi; re-run after each stage
 #   ./scripts/kyber-up.sh trace [session.jsonl]  every model call of the saved tests, to spot a loop
+#   ./scripts/kyber-up.sh service   make all of it start at boot and restart after a crash
+#                                   (also: service status, service uninstall)
 #   ./scripts/kyber-up.sh status    what is running, from either machine
-#   ./scripts/kyber-up.sh stop      stop the model server and MCP gateway this script started
+#   ./scripts/kyber-up.sh stop      stop the model server and MCP gateway (services come back at boot)
 #
 # Safe to re-run: every part checks what's already there and skips it.
 # It asks before installing anything (Hermes, the docker mcp plugin, Pi), and for your Matrix password.
@@ -38,6 +40,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Handed over before any setting below is expanded, so the services keep them as you wrote them.
+if [[ "${1:-}" == service ]]; then shift; exec python3 "$ROOT/scripts/kyber_services.py" "$@"; fi
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/kyber"
 mkdir -p "$STATE"
 
@@ -92,6 +96,8 @@ ok()   { printf '   \033[32mok\033[0m   %s\n' "$*"; }
 warn() { printf '   \033[33mwarn\033[0m %s\n' "$*"; }
 die()  { printf '   \033[31mstop\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# True while systemd is running user service $1 (installed by `kyber-up.sh service`).
+service_active() { have systemctl && systemctl --user is-active --quiet "$1" 2>/dev/null; }
 steps() { python3 "$ROOT/scripts/kyber_steps.py" "$@"; }
 confirm() { local ans; read -r -p "   $1 [y/N] " ans || ans=""; [[ "$ans" =~ ^[Yy]$ ]]; }
 server_up() { curl -fsS "$BASE_URL/models" >/dev/null 2>&1; }
@@ -172,10 +178,41 @@ check_served_model() {
          Stop it, pick another KYBER_PORT, or set KYBER_ALIAS=$id if that's the model you mean."
 }
 
-start_model() {
-  say "Model server on :$KYBER_PORT"
+check_dspark() {
   [[ "$KYBER_DSPARK" != 1 || "$FAMILY" == inkling ]] ||
     die "KYBER_DSPARK=1 works with Inkling 2 Mini only; add KYBER_MODEL=inkling or drop it"
+}
+
+# Sets SERVER_COMMAND to the llama-server command for these settings, downloading what it needs.
+server_command() {
+  local src=(-hf "$KYBER_MODEL" --no-mmproj)
+  if [[ "$KYBER_MODEL" == hf://* ]]; then
+    fetch_model
+    src=(-m "$MODEL_PATH" --no-mmproj)
+  elif [[ "$KYBER_MODEL" == *.gguf ]]; then
+    src=(-m "$KYBER_MODEL")
+  fi
+  if [[ "$KYBER_DSPARK" == 1 ]]; then
+    fetch_drafter
+    src+=(-md "$STATE/$DRAFTER" --spec-type draft-dspark --spec-draft-n-max 3 -ngld 99)
+  fi
+  SERVER_COMMAND=("$LLAMA_SERVER" "${src[@]}"
+    --alias "$KYBER_ALIAS"
+    --jinja -fa auto -c "$KYBER_CTX" -np 1 "${MODEL_FLAGS[@]}"
+    --host 127.0.0.1 --port "$KYBER_PORT")
+}
+
+# What kyber-llama.service runs: the model server in the foreground, for systemd to watch.
+cmd_serve() {
+  check_dspark
+  have "$LLAMA_SERVER" || die "$LLAMA_SERVER not found; re-run: $0 service"
+  server_command
+  exec "${SERVER_COMMAND[@]}"
+}
+
+start_model() {
+  say "Model server on :$KYBER_PORT"
+  check_dspark
   # What this run asks for; the drafter is part of it, so switching it needs a restart.
   local want="$KYBER_MODEL"
   [[ "$KYBER_DSPARK" == 1 ]] && want+=" +dspark"
@@ -197,21 +234,19 @@ start_model() {
     ok "already running ($KYBER_ALIAS)"
     return
   fi
-  local src=(-hf "$KYBER_MODEL" --no-mmproj)
-  if [[ "$KYBER_MODEL" == hf://* ]]; then
-    fetch_model
-    src=(-m "$MODEL_PATH" --no-mmproj)
-  elif [[ "$KYBER_MODEL" == *.gguf ]]; then
-    src=(-m "$KYBER_MODEL")
+  if service_active kyber-llama.service; then
+    echo "   kyber-llama.service is still loading it; waiting (log: journalctl --user -u kyber-llama -f)"
+    until server_up; do
+      service_active kyber-llama.service || die "kyber-llama.service stopped; see journalctl --user -u kyber-llama"
+      sleep 2
+    done
+    check_served_model
+    RUN_MODEL="$want"
+    ok "up as '$KYBER_ALIAS'"
+    return
   fi
-  if [[ "$KYBER_DSPARK" == 1 ]]; then
-    fetch_drafter
-    src+=(-md "$STATE/$DRAFTER" --spec-type draft-dspark --spec-draft-n-max 3 -ngld 99)
-  fi
-  nohup "$LLAMA_SERVER" "${src[@]}" \
-    --alias "$KYBER_ALIAS" \
-    --jinja -fa auto -c "$KYBER_CTX" -np 1 "${MODEL_FLAGS[@]}" \
-    --host 127.0.0.1 --port "$KYBER_PORT" >"$LOGFILE" 2>&1 &
+  server_command
+  nohup "${SERVER_COMMAND[@]}" >"$LOGFILE" 2>&1 &
   echo $! >"$PIDFILE"
   echo "$want" >"$MODELFILE"
   echo "   starting (log: $LOGFILE)"
@@ -393,11 +428,16 @@ cmd_matrix() {
   "${mx[@]}" status
   say "Public URLs"
   "${mx[@]}" check || die "Step 2 not done: a URL your phone needs failed (above). See: tailscale serve status"
+  local gateway="Start the gateway:  hermes gateway run"
+  if service_active hermes-gateway.service; then
+    reload_hermes
+    gateway="The Hermes gateway service is running."
+  fi
   say "Step 2 done"
   echo "   1. In Element (phone or desktop), sign in to the server above as 'filip' and accept the room invites."
   echo "      Then write '@lab hello' in #kyber. The direct chat with @lab under People works too."
   echo "      Use that one: a direct chat you start yourself is encrypted, and the bots can't read it."
-  echo "   2. Start the gateway:  hermes gateway run"
+  echo "   2. $gateway"
   echo "   Bots that show 'skipped' get wired after step 5 (kyber-bots apply), then re-run: $0 matrix"
 }
 
@@ -464,16 +504,23 @@ gateway_stop() {
 
 gateway_start() {
   say "MCP gateway"
-  gateway_stop || true   # restarted every time, so it serves the current tools and keys
-  setsid nohup "$GATEWAY_RUN" >"$GATEWAY_LOG" 2>&1 </dev/null &
-  echo $! >"$GATEWAY_PID"
+  # Restarted every time, so it serves the current tools and keys.
+  local service=""
+  if service_active kyber-mcp-gateway.service; then
+    service=1
+    systemctl --user restart kyber-mcp-gateway.service || die "couldn't restart kyber-mcp-gateway.service"
+  else
+    gateway_stop || true
+    setsid nohup "$GATEWAY_RUN" >"$GATEWAY_LOG" 2>&1 </dev/null &
+    echo $! >"$GATEWAY_PID"
+  fi
   local port ports
   ports="$(sed -n 's/.*--port \([0-9]*\).*/\1/p' "$GATEWAY_RUN" | sort -u)"
   [[ -n "$ports" ]] || die "no endpoints in $GATEWAY_RUN"
   for port in $ports; do
     for _ in $(seq 120); do
       curl -s --noproxy 127.0.0.1 -o /dev/null "http://127.0.0.1:$port/mcp" && continue 2
-      gateway_ours || { tail -5 "$GATEWAY_LOG"; die "the gateway exited; see $GATEWAY_LOG and $ROOT/mcp/out/docker/logs/"; }
+      [[ -n "$service" ]] || gateway_ours || { tail -5 "$GATEWAY_LOG"; die "the gateway exited; see $GATEWAY_LOG and $ROOT/mcp/out/docker/logs/"; }
       sleep 1
     done
     die "nothing answers on :$port after 2 min. Likely cause: the port is taken, or see $ROOT/mcp/out/docker/logs/"
@@ -484,6 +531,11 @@ gateway_start() {
 # A running Hermes gateway (the Matrix one, or the background one `hermes chat` starts) keeps
 # the config it started with, so new tools never show up in it until it's restarted.
 reload_hermes() {
+  if service_active hermes-gateway.service; then
+    systemctl --user restart hermes-gateway.service || die "couldn't restart hermes-gateway.service"
+    ok "restarted hermes-gateway.service so it reloads"
+    return
+  fi
   if grep -q "Stopped" <<<"$(hermes gateway stop 2>&1 || true)"; then
     warn "stopped the running Hermes gateway so it reloads; start Matrix again with: hermes gateway run"
   fi
@@ -614,7 +666,8 @@ Open it with browser_navigate, then call add_paper once with its title, url, aut
   fi
   [[ "$MATRIX" == "done" ]] || die "Not done: the paper is filed, but Scout isn't in Matrix yet (see Matrix above)."
   say "Scout done"
-  echo "   Start the Matrix gateway (hermes gateway run), then write '@scout hello' in #kyber."
+  service_active hermes-gateway.service || echo "   Start the Matrix gateway: hermes gateway run"
+  echo "   Then write '@scout hello' in #kyber."
 }
 
 # ----------------------------------------------------------------------------- one task through Pi
@@ -718,7 +771,9 @@ cmd_status() {
   if server_up; then ok "$BASE_URL up"; else warn "not running on :$KYBER_PORT"; fi
   if ours; then ok "started by kyber-up (pid $(cat "$PIDFILE"))"; fi
   say "MCP gateway"
-  if gateway_ours; then ok "started by kyber-up (pid $(cat "$GATEWAY_PID"))"; else warn "not running"; fi
+  if service_active kyber-mcp-gateway.service; then ok "running as kyber-mcp-gateway.service"
+  elif gateway_ours; then ok "started by kyber-up (pid $(cat "$GATEWAY_PID"))"
+  else warn "not running"; fi
   say "Hermes"
   if have hermes; then hermes profile list 2>/dev/null | sed 's/^/   /'; else warn "not installed"; fi
   say "Matrix"
@@ -737,13 +792,23 @@ cmd_trace() {
   done
 }
 
-cmd_stop() {
+# What this script started itself, not the services.
+stop_manual() {
   if gateway_stop; then ok "stopped the MCP gateway"; fi
-  if ours; then
-    kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE" && ok "stopped llama-server"
-  else
-    warn "no llama-server started by this script is running"
-  fi
+  if ours; then kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE" && ok "stopped llama-server"; fi
+}
+
+cmd_stop() {
+  local unit stopped=""
+  for unit in kyber-mcp-gateway.service kyber-llama.service; do
+    service_active "$unit" || continue
+    systemctl --user stop "$unit" && ok "stopped $unit (it starts again at the next boot)"
+    stopped+="$unit "
+  done
+  local had_ours=""
+  if ours; then had_ours=1; fi
+  stop_manual
+  [[ -n "$had_ours" || "$stopped" == *kyber-llama* ]] || warn "no llama-server started by this script is running"
 }
 
 case "${1:-}" in
@@ -751,6 +816,8 @@ case "${1:-}" in
   matrix)  cmd_matrix ;;
   status)  cmd_status ;;
   stop)    cmd_stop ;;
+  stop-manual) stop_manual ;;
+  serve)   cmd_serve ;;
   trace)   shift; cmd_trace "$@" ;;
   mcp)     cmd_mcp ;;
   scout)   shift; cmd_scout "$@" ;;
