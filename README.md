@@ -22,9 +22,12 @@ flowchart TB
 ```bash
 ./scripts/kyber-up.sh desktop   # step 1, on the desktop
 ./scripts/kyber-up.sh matrix    # step 2, on the machine that keeps the gateway
+./scripts/kyber-up.sh mcp       # step 3: browser, paper store, MCP gateway; lab opens an arXiv page
+./scripts/kyber-up.sh scout     # Scout joins Matrix and files one paper
+./scripts/kyber-up.sh pi        # one tiny task through Pi; re-run after each stage
 ```
 
-Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
+All are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
 
 ## Build order
 
@@ -32,10 +35,10 @@ Both are safe to re-run. Defaults and overrides are at the top of [`scripts/kybe
 |---|---|---|---|
 | 1 | Hermes on the desktop → small local model | [`hermes/`](hermes/) | **Ready for you to run** |
 | 2 | Matrix + Tailscale gateway | [`gateway/`](gateway/) | Not started; chat app decided: Matrix |
-| 3 | MCP gateway + Playwright + SurfSense | [`mcp/`](mcp/) | Waiting on [choice 3](docs/open-choices.md#3-mcp-gateway-metamcp-vs-docker-mcp-gateway) |
+| 3 | MCP gateway + Playwright + SurfSense | [`mcp/`](mcp/) | Script ready (Docker gateway, local paper store); SurfSense not included |
 | 4 | Docker backend per bot | [`bots/`](bots/) | Not started |
 | 5 | Bots + cron | [`bots/`](bots/) | Not started |
-| 6 | Task board + Pi worktree runner + Pi MCP extension | [`pi/`](pi/) | ICM templates done; runner not started |
+| 6 | Task board + Pi worktree runner + Pi MCP extension | [`pi/`](pi/) | Runner built; script ready for one tiny task |
 | 7 | Fine-tune Laya router | [`router/`](router/) | After routing logs exist |
 | — | Rig monitor (not a bot) | [`rig/monitor/`](rig/monitor/) | Skeleton + tests; alerts to stdout until step 2 |
 

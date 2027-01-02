@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from smoke_diagnose import diagnose  # noqa: E402
+from smoke_diagnose import diagnose, trace  # noqa: E402
 
 CALL = {"role": "assistant", "content": "", "finish_reason": "tool_calls",
         "tool_calls": [{"function": {"name": "terminal", "arguments": '{"command": "uname -a"}'}}]}
@@ -60,6 +60,29 @@ class DiagnoseTests(unittest.TestCase):
     def test_missing_or_unreadable_export(self):
         for text in (None, "", "not json"):
             self.assertIn("no session export to read", diagnose(0, 9, text))
+
+
+class TraceTests(unittest.TestCase):
+    def test_lists_each_call_with_its_result(self):
+        out = trace(export(CALL, RESULT, said("6.8.0")))
+        self.assertIn('1. terminal {"command": "uname -a"}', out)
+        self.assertIn("-> Linux htpc", out)
+        self.assertIn("2 model calls, 1 tool calls", out)
+        self.assertNotIn("loop", out)
+
+    def test_the_same_call_three_times_is_a_loop(self):
+        out = trace(export(*[CALL, RESULT] * 3, said("6.8.0")))
+        self.assertIn("loop: terminal was called 3 times with the same arguments", out)
+
+    def test_many_different_calls_are_flagged_as_long(self):
+        calls = [{"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_file", "arguments": f'{{"offset": {i}}}'}}]} for i in range(9)]
+        out = trace(export(*calls, said("done")))
+        self.assertIn("10 model calls", out)
+        self.assertIn("long: more than 6 model calls", out)
+
+    def test_no_export(self):
+        self.assertIn("no session export to read", trace(None))
 
 
 if __name__ == "__main__":
