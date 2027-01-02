@@ -16,11 +16,15 @@ REPO = Path(__file__).resolve().parents[2]
 MODEL = "hf://unsloth/Ornith-1.0-9B-GGUF/Ornith-1.0-9B-UD-IQ3_XXS.gguf"
 ORNITH_FILE = "Ornith-1.0-9B-UD-IQ3_XXS.gguf"
 INKLING_FILE = "Inkling-2-Mini-UD-Q3_K_XL.gguf"
+MARLIN_FILE = "Marlin-4B-Q4_K_M.gguf"
 
 # A llama-server that answers just enough for the script and the preflight.
 LLAMA = """
 import json, os, sys, time, http.server
 args = sys.argv[1:]
+if args == ["--version"]:
+    print(os.environ.get("STUB_VERSION", "version: 1.2.0 (build 13368, commit abc1234)"), file=sys.stderr)
+    sys.exit(0)
 def opt(name): return args[args.index(name) + 1]
 with open(os.environ["STUB_STARTS"], "a") as f: f.write("start\\n")
 with open(os.environ["STUB_STARTS"] + ".args", "w") as f: json.dump(args, f)
@@ -178,6 +182,35 @@ class KyberUpTests(unittest.TestCase):
     def hf_calls(self):
         return self.hf.read_text().splitlines() if self.hf.exists() else []
 
+    def test_marlin_by_name_is_fetched_and_served_with_its_own_settings(self):
+        args = self.started_with(KYBER_MODEL="marlin")
+        opt = lambda name: args[args.index(name) + 1]
+        self.assertEqual(self.hf_calls(), [
+            f"download SimeronAI/Marlin-4B {MARLIN_FILE} --local-dir {self.models}"])
+        self.assertEqual((opt("-m"), opt("--alias")), (str(self.models / MARLIN_FILE), "marlin-4b"))
+        self.assertEqual((opt("--temp"), opt("--reasoning-format"), opt("--reasoning-budget")),
+                         ("0", "deepseek", "512"))
+        self.assertEqual((opt("-ctk"), opt("-ctv"), opt("-c")), ("q8_0", "q8_0", "65536"))
+
+    def test_marlin_stops_on_a_llama_cpp_build_that_is_too_old(self):
+        # Both ways llama-server prints its build number.
+        for version in ("version: 12774 (abc1234)", "version: 1.1.0 (build 12774, commit abc1234)"):
+            with self.subTest(version):
+                r = self.up(KYBER_MODEL="marlin", STUB_VERSION=version)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("13368", r.stderr)
+                self.assertIn("12774", r.stderr)
+                self.assertFalse(self.starts.exists())
+                self.assertEqual(self.hf_calls(), [])
+
+    def test_marlin_warns_and_goes_on_when_the_build_cannot_be_read(self):
+        r = self.up(KYBER_MODEL="marlin", STUB_VERSION="something else")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("13368", r.stdout)
+
+    def test_the_build_floor_is_only_for_marlin(self):
+        self.started_with(STUB_VERSION="version: 12774 (abc1234)")
+
     def test_model_is_fetched_with_hf_download(self):
         self.started_with()
         self.assertEqual(self.hf_calls(), [
@@ -246,6 +279,7 @@ class KyberUpTests(unittest.TestCase):
         self.assertIn("4.2 GB file", r.stdout)
         self.assertIn("KYBER_MODELS", r.stdout)
         self.assertIn("KYBER_MODEL=inkling", r.stdout)
+        self.assertIn("KYBER_MODEL=marlin", r.stdout)
         self.assertNotIn("set -euo", r.stdout)
 
     def test_dspark_adds_the_drafter(self):

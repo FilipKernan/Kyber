@@ -10,10 +10,10 @@
 # It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
 #
 # Defaults you can override (env vars):
-#   KYBER_MODEL     ornith, inkling, hf://owner/repo/file.gguf,      (ornith)
+#   KYBER_MODEL     ornith, inkling, marlin, hf://owner/repo/file.gguf, (ornith)
 #                   a local .gguf path, or repo:quant (needs llama.cpp with HTTPS)
 #   KYBER_MODELS    folder that `hf download` saves models to         (~/models)
-#   KYBER_ALIAS     model id Hermes sees                (ornith-1.0-9b or inkling-2-mini)
+#   KYBER_ALIAS     model id Hermes sees                (ornith-1.0-9b, inkling-2-mini or marlin-4b)
 #   KYBER_PORT      llama-server port                                 (8080)
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
 #   KYBER_PROFILE   Hermes agent name                                 (kyber-lab)
@@ -25,8 +25,12 @@
 #           llama.cpp puts as many layers on the GPU as fit, the rest in system RAM.
 # inkling = KYBER_MODEL=inkling: Inkling-2-Mini-UD-Q3_K_XL.gguf, a 13.6 GB file,
 #           about 14 GB of RAM + VRAM, llama.cpp b12774 (v1.1.0) or newer.
-# Both are fetched with `hf download`, so llama.cpp doesn't need HTTPS support.
-# A model with "Inkling" in its name gets Inkling's server settings; any other gets Ornith's.
+# marlin  = KYBER_MODEL=marlin: Marlin-4B-Q4_K_M.gguf, a 2.7 GB file, a Qwen3.5-4B
+#           fine-tune. Needs llama.cpp b13368 (v1.2.0) or newer. Its model card doesn't
+#           cover tool calls.
+# All are fetched with `hf download`, so llama.cpp doesn't need HTTPS support.
+# A model with "Inkling" or "Marlin" in its name gets that model's server settings; any
+# other gets Ornith's.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,9 +41,11 @@ KYBER_MODEL="${KYBER_MODEL:-ornith}"
 case "$KYBER_MODEL" in
   ornith) KYBER_MODEL="hf://unsloth/Ornith-1.0-9B-GGUF/Ornith-1.0-9B-UD-IQ3_XXS.gguf" ;;
   inkling) KYBER_MODEL="hf://unsloth/Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q3_K_XL.gguf" ;;
+  marlin) KYBER_MODEL="hf://SimeronAI/Marlin-4B/Marlin-4B-Q4_K_M.gguf" ;;
 esac
 KYBER_MODELS="${KYBER_MODELS:-$HOME/models}"
 # Server settings per model. -c >= 64K, -np 1 and --jinja (tool calls) are shared, below.
+MIN_BUILD=0   # oldest llama.cpp build that loads the model; 0 = not checked
 if [[ "${KYBER_MODEL,,}" == *inkling* ]]; then
   FAMILY=inkling DEFAULT_ALIAS=inkling-2-mini SIZE="13.6 GB" SETTINGS="thinking off"
   # Thinking off and Unsloth's sampling. For a small card: --cpu-moe keeps the experts in
@@ -48,6 +54,13 @@ if [[ "${KYBER_MODEL,,}" == *inkling* ]]; then
   MODEL_FLAGS=(--chat-template-kwargs '{"reasoning_effort": "none"}'
     -ngl 99 --cpu-moe --no-op-offload
     --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0)
+elif [[ "${KYBER_MODEL,,}" == *marlin* ]]; then
+  FAMILY=marlin DEFAULT_ALIAS=marlin-4b SIZE="2.7 GB" SETTINGS="q8_0 K/V cache, thinking <= 512"
+  MIN_BUILD=13368
+  # The model card's llama.cpp settings: greedy sampling, and thinking capped at 512
+  # tokens and returned apart from the answer.
+  MODEL_FLAGS=(-ctk q8_0 -ctv q8_0 --temp 0
+    --reasoning-format deepseek --reasoning-budget 512)
 else
   FAMILY=ornith DEFAULT_ALIAS=ornith-1.0-9b SIZE="4.2 GB" SETTINGS="q8_0 K/V cache"
   # No -ngl: llama.cpp fits the layers to the card. The 8-bit K/V cache leaves room for
@@ -143,6 +156,23 @@ fetch_model() {
   hf download "$owner/$name" "$file" --local-dir "$KYBER_MODELS" || die "couldn't download $file from $owner/$name"
 }
 
+# Stops before the download when llama.cpp is older than the model needs. --version prints
+# "build 13368, commit ..." (v1.2.0 on) or "version: 6000 (...)" (before).
+check_build() {
+  [[ "$MIN_BUILD" != 0 ]] || return 0
+  local out build
+  out="$("$LLAMA_SERVER" --version 2>&1 || true)"
+  build="$(sed -n -e 's/.*(build \([0-9][0-9]*\).*/\1/p' -e 's/^version: \([0-9][0-9]*\) (.*/\1/p' <<<"$out" | head -1)"
+  # A build made from a source copy without its git history calls itself 0.
+  if [[ -z "$build" || "$build" == 0 ]]; then
+    warn "couldn't read llama.cpp's build number; $FAMILY needs b$MIN_BUILD or newer"
+    return 0
+  fi
+  (( build >= MIN_BUILD )) || die "$FAMILY needs llama.cpp b$MIN_BUILD (v1.2.0) or newer; $LLAMA_SERVER is b$build.
+         Install a newer build (https://github.com/ggml-org/llama.cpp/releases) or point
+         LLAMA_SERVER at one, then re-run. Other models still work with this one."
+}
+
 # The server on the port has to be the one this run is about, or the checks and the log
 # row would describe a different model.
 check_served_model() {
@@ -176,6 +206,7 @@ start_model() {
     ok "already running ($KYBER_ALIAS)"
     return
   fi
+  check_build
   local src=(-hf "$KYBER_MODEL" --no-mmproj)
   if [[ "$KYBER_MODEL" == hf://* ]]; then
     fetch_model

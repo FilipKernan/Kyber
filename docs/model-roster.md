@@ -46,3 +46,13 @@ Which model fills which job on the rig. This matches the roster in the rig plan 
 - Whether the daily driver and Flash-Next can each keep one V100: Lapilli's published runs use both cards. If it needs both, the daily driver drops to RAM or unloads while Flash-Next runs.
 - How fast DeepSeek decodes with part of its weights paged from NVMe.
 - Whether Hermes, Pi and forge handle DeepSeek-1214's parallel tool calls (several calls in one turn).
+
+## Marlin-4B: an option to try on `htpc`
+
+[Marlin-4B](https://huggingface.co/SimeronAI/Marlin-4B) is a step 1 option for the GTX 1060 (6 GB): `KYBER_MODEL=marlin ./scripts/kyber-up.sh desktop`. Ornith stays the default, and Marlin has no slot on the rig.
+
+- **What it is:** a Qwen3.5-4B fine-tune by Simeron Technologies. Apache-2.0, 256K context (262,144 tokens).
+- **File:** `Marlin-4B-Q4_K_M.gguf`, 2.7 GB. Needs llama.cpp b13368 (v1.2.0) or newer, which the script checks.
+- **Benchmarks, self-reported (BF16 on an H100):** with standard decoding, which is what llama.cpp does, the six-exam mean is 64.8: GPQA 53.0, MATH-500 70.8, HumanEval 84.2, MBPP 76.3, IFEval 79.7, LiveCodeBench v6 24.6. The card's headline mean of 66.0 uses the authors' own k=8 decoding.
+- **4-bit costs accuracy:** on the card's 30-problem slices, GPQA drops from 54.0 (BF16, k=8) to 43.3 (`Q4_K_M`). HumanEval (93.3) and MATH-500 (70.0) hold up. The card gives no other 4-bit scores.
+- **Tool calls:** the card doesn't mention them. `kyber-check-endpoint` and the smoke tests in `kyber-up.sh` are the check; no result is logged yet.
