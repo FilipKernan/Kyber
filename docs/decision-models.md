@@ -2,6 +2,8 @@
 
 A plan for small learned models that make Kyber's yes/no and pick-one calls: which bot, whether to load the heavy model, whether a patch will pass, when to stop. Read 2026-12-29; nothing here has been run.
 
+**Check against the [rig plan](spec/kyber-rig-plan.md):** its daily driver uses both V100s, so where this file gives a model "V100 #1 when Flash-Next is unloaded", plan on spare VRAM or the EPYC CPU instead.
+
 **Verdict on SWE-Decision:** use its recipe and its coding checkpoint, not its routing data. Its routing split answers "which of N LLMs gets this multiple-choice question right", while Laya answers "which bot does Filip mean". It does fit the heavy-model call and pass/fail triage for Pi.
 
 ## Where Kyber makes decisions

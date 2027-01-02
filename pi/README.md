@@ -29,7 +29,7 @@ flowchart LR
 | `icm/template/` | Stage folders `01_brief` … `05_merge`, each with a `CONTEXT.md` contract and an `out.md` |
 | `icm/new-task.sh` | Folder only, no worktree. Kept for quick dry runs; the runner replaces it |
 | `zones.example.yaml` | Own vs delegate paths; copy into each code repo as `zones.yaml` |
-| `models.example.json` | Points Pi at the step 1 endpoint; merge into `~/.pi/agent/models.json` |
+| `models.example.json` | Points Pi at the [fixed model names](../models/README.md); `scripts/kyber-models.sh` writes this into `~/.pi/agent/models.json` |
 
 ## A task, start to finish
 
@@ -73,13 +73,13 @@ Shell commands can still write files, so the runner sets the worktree's `core.ho
 
 ## Tools (MCP)
 
-Pi has built-in MCP. Copy `mcp.example.json` to `~/.pi/agent/mcp.json` and put the gateway key in `KYBER_MCP_KEY`. Keep it user-level: project `.pi/mcp.json` only loads after you trust the project. After PR #3 merges, add a `[bots.pi]` entry to `mcp/tools.toml` (papers read tools, `list_tasks`, `show_task`) and set `servers.tasks` to `ready` with `url = "http://127.0.0.1:8941/mcp"`, then re-render. Start the task server with `kyber-tasks-mcp --http 8941`.
+Pi has built-in MCP. Copy `mcp.example.json` to `~/.pi/agent/mcp.json` and put the gateway key in `KYBER_MCP_KEY`. Keep it user-level: project `.pi/mcp.json` only loads after you trust the project. To connect it, add a `[bots.pi]` entry to `mcp/tools.toml` (papers read tools, `list_tasks`, `show_task`) and set `servers.tasks` to `ready` with `url = "http://127.0.0.1:8941/mcp"`, then re-render. Start the task server with `kyber-tasks-mcp --http 8941`.
 
 ## Tests
 
 ```bash
 cargo test --manifest-path pi/runner/Cargo.toml   # runner, zones, hook, MCP: a task through all five stages
-node --test pi/tests/zone-core.test.ts             # gate rules (Node 22.18+), same cases as the Rust
+node --test pi/tests/*.test.ts                   # gate rules (Node 22.18+), same cases as the Rust
 ```
 
 ## Defaults I picked (change freely)

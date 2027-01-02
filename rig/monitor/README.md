@@ -19,9 +19,9 @@ flowchart LR
 | Check | Default | Why |
 |---|---|---|
 | GPU core temp | warn 80 °C, crit 85 °C | quiet shrouds |
-| HBM temp | warn 85 °C, crit 90 °C | HBM overclock soak (rig plan §3) |
+| HBM temp | warn 85 °C, crit 90 °C | HBM overclock soak (rig plan §6) |
 | ECC errors | any uncorrected = crit, corrected = warn | first sign the overclock is unstable: roll back |
-| PCIe link | width < x16 warn; gen < 3 only under load | DIY SXM2 adapters can drop links (rig plan §4) |
+| PCIe link | width < x16 warn; gen < 3 only under load | DIY SXM2 adapters can drop links (rig plan §5) |
 | VRAM | ≥ 97 % warn | |
 | Disk free | ≤ 10 % warn, ≤ 5 % crit | model packs are 100+ GB |
 | Driver / CUDA pins | mismatch = crit | CUDA 13 dropped Volta |
@@ -34,7 +34,7 @@ cargo install --path rig/monitor --locked                  # once: puts kyber-mo
 cp rig/monitor/config.example.toml rig/monitor/config.toml   # edit thresholds, pins, mounts
 kyber-monitor --once --dry-run                             # print only
 kyber-monitor --once                                       # exit 0 ok / 1 warn / 2 crit
-# every minute via cron (cron's PATH lacks ~/.cargo/bin, hence the full path):
+# every minute: ./scripts/kyber-up.sh service installs a systemd timer. Or cron (cron's PATH lacks ~/.cargo/bin, hence the full path):
 # * * * * * cd ~/kyber && ~/.cargo/bin/kyber-monitor --once >/dev/null
 cargo test --manifest-path rig/monitor/Cargo.toml            # tests
 ```

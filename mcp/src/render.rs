@@ -143,6 +143,12 @@ pub fn docker_setup(m: &Matrix) -> DockerFiles {
         "cd \"$(dirname \"$0\")\"",
         "export DOCKER_MCP_IN_CONTAINER=1",
         "docker mcp feature enable profiles",
+        "# Otherwise every endpoint also serves tools that add servers and run other tools.",
+        "docker mcp feature disable dynamic-tools",
+        "# The gateway only reads file:// server entries from under its catalogs folder.",
+        "CATALOGS=\"$HOME/.docker/mcp/catalogs/kyber\"",
+        "mkdir -p \"$CATALOGS\"",
+        "cp servers/*.yaml \"$CATALOGS/\"",
         "",
     ]
     .map(String::from)
@@ -153,9 +159,12 @@ pub fn docker_setup(m: &Matrix) -> DockerFiles {
         setup.push(format!("docker mcp profile remove {n} 2>/dev/null || true"));
         let files: Vec<String> = servers
             .iter()
-            .map(|s| format!("--server file://./servers/{s}.yaml"))
+            .map(|s| format!("--server \"file://$CATALOGS/{s}.yaml\""))
             .collect();
-        setup.push(format!("docker mcp profile create --name {n} {}", files.join(" ")));
+        setup.push(format!(
+            "docker mcp profile create --id {n} --name {n} {}",
+            files.join(" ")
+        ));
         for s in &servers {
             setup.push(format!("docker mcp profile tools {n} --disable-all {s}"));
         }
@@ -187,6 +196,8 @@ pub fn docker_setup(m: &Matrix) -> DockerFiles {
         "set -euo pipefail",
         "cd \"$(dirname \"$0\")\"",
         "export DOCKER_MCP_IN_CONTAINER=1",
+        "# The upstreams are plain HTTP on this machine's 127.0.0.1.",
+        "export DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1",
         "KYBER_MCP=\"${KYBER_MCP:-kyber-mcp}\"",
         "SECRETS=\"${KYBER_MCP_SECRETS:-$(cd ../.. && pwd)/secrets.env}\"",
         "mkdir -p logs",
@@ -196,12 +207,14 @@ pub fn docker_setup(m: &Matrix) -> DockerFiles {
     .to_vec();
     for ep in &eps {
         run.push(format!(
-            "MCP_GATEWAY_AUTH_TOKEN=\"$(\"$KYBER_MCP\" token {n})\" \\\n  nohup docker mcp gateway run --profile {n} --transport streaming --host {host} --port {p} --secrets \"$SECRETS\" > logs/{n}.log 2>&1 &",
+            "MCP_GATEWAY_AUTH_TOKEN=\"$(\"$KYBER_MCP\" token {n})\" \\\n  nohup docker mcp gateway run --profile {n} --transport streaming --host {host} --port {p} --secrets \"docker-desktop:$SECRETS\" > logs/{n}.log 2>&1 &",
             n = ep.name,
             p = ep.port,
         ));
     }
-    run.push("wait".into());
+    // One gateway dying ends the script, so that systemd restarts all of them.
+    run.push("wait -n || true".into());
+    run.push("exit 1".into());
 
     DockerFiles {
         setup_sh: setup.join("\n") + "\n",

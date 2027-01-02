@@ -4,6 +4,8 @@
 >
 > `KYBER_MODEL=inkling ./scripts/kyber-up.sh desktop` uses [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q3_K_XL` instead (thinking off; llama.cpp b12774 or newer, about 14 GB of RAM + VRAM). `KYBER_DSPARK=1` adds its 0.5 GB DSpark drafter and marks the log row `+dspark`. Run `./scripts/kyber-up.sh stop` before switching models or the drafter.
 >
+> It then holds a 10-turn chat (`KYBER_CHAT_TURNS=0` skips it), turns off Hermes' tool search so the small model sees its tools directly, and `./scripts/kyber-up.sh trace` lists every model call of the saved tests, flagging repeats.
+>
 > `KYBER_MODEL=marlin ./scripts/kyber-up.sh desktop` uses [Marlin-4B](https://huggingface.co/SimeronAI/Marlin-4B) `Q4_K_M` (2.7 GB, a Qwen3.5-4B fine-tune; llama.cpp b13368 or newer). **It often fails to call tools** ([details](../docs/model-roster.md#marlin-4b-an-option-to-try-on-htpc)), so don't use it for Hermes; the preflight passes anyway.
 >
 > If a smoke test fails, the script says why (timed out, no tool call, empty reply, wrong answer) and saves that Hermes session under `~/.local/state/kyber/`.
@@ -56,6 +58,10 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 - [ ] `hermes -p kyber-lab` survives a 10-turn chat without the context error
 - [ ] Note the model, quant, tok/s and any failures in [`docs/model-log.md`](../docs/model-log.md)
 
+## Fixed model names
+
+After step 1 works, run `./scripts/kyber-models.sh`, and `./scripts/kyber-up.sh service` so it all starts at boot. Hermes and Pi then ask for `kyber-daily`, so changing the model or engine needs no change in them. See [`models/`](../models/README.md).
+
 ## Optional: forge proxy for small models
 
 [forge](https://github.com/antoinezambelli/forge) sits between Hermes and llama-server and repairs or retries bad tool calls. Run the step 1 checks once without it and once with it, and log both in `model-log.md`, so you see what it adds for your model.
@@ -74,7 +80,7 @@ kyber-check-endpoint --base-url http://127.0.0.1:8081/v1
 
 Pi uses the same switch: set `baseUrl` in `~/.pi/agent/models.json` to `http://127.0.0.1:8081/v1`. Set the sampling values from the model card yourself (forge's [model registry](https://github.com/antoinezambelli/forge/blob/main/docs/MODEL_REGISTRY.md) lists them), since the proxy doesn't apply its own defaults.
 
-Verify on first run: Hermes streams, and forge sends the reply only once it's complete, so check that Hermes still shows the answer and doesn't time out on long tool chains. The routing log in PR #7 can use it too, through `KYBER_LLM_URL`.
+Verify on first run: Hermes streams, and forge sends the reply only once it's complete, so check that Hermes still shows the answer and doesn't time out on long tool chains. The [routing log](../router/) can use it too, through `KYBER_LLM_URL`.
 
 ## If it breaks
 

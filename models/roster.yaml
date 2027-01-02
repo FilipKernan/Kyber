@@ -1,0 +1,22 @@
+# Which engine is behind each of Kyber's model names. Hermes, Pi and the bots use only the names,
+# so moving to the rig means editing this file and rerunning scripts/kyber-models.sh.
+#
+# Each name has either a `backend` (an OpenAI-compatible URL) or an `unavailable` reason.
+#   model    sent to the backend instead of the name; leave out for a one-model llama-server
+#   context  context window reported to Hermes and Pi
+#   pin      what should be loaded behind the name (a record; nothing is downloaded from it)
+listen: 127.0.0.1:8090
+
+names:
+  kyber-daily:
+    # forge proxy instead: http://127.0.0.1:8081/v1
+    backend: http://127.0.0.1:8080/v1
+    context: 65536
+    pin:
+      repo: unsloth/Ornith-1.0-9B-GGUF
+      file: Ornith-1.0-9B-UD-IQ3_XXS.gguf
+      engine: llama.cpp llama-server
+  kyber-heavy:
+    unavailable: The heavy model (Flash-Next) needs the rig. Use kyber-daily until then.
+  kyber-overnight:
+    unavailable: The overnight model (DeepSeek) needs the rig. Use kyber-daily until then.

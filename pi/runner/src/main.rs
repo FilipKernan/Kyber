@@ -42,7 +42,7 @@ enum Cmd {
         /// Test command run in the worktree at the 03 gate
         #[arg(long, default_value = "")]
         test: String,
-        #[arg(long, default_value = "kyber-local")]
+        #[arg(long, default_value = "kyber-daily")]
         model: String,
     },
     /// Every task, its stage and what it waits on
