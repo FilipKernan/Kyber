@@ -7,8 +7,8 @@
 #   ./scripts/kyber-models.sh stop       stop the proxy
 #   ./scripts/kyber-models.sh setup --profile NAME    also switch that Hermes profile
 #
-# Safe to re-run. Run it again after a reboot (the proxy isn't a system service) and after
-# editing roster.yaml. The logic is in models/ (Rust), where it has tests.
+# Safe to re-run. Run it again after editing roster.yaml, and after a reboot unless the proxy
+# is a service (kyber-up.sh service). The logic is in models/ (Rust), where it has tests.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

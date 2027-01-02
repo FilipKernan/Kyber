@@ -58,7 +58,7 @@ hermes -p kyber-lab chat --oneshot -t file,terminal -q "Run 'uname -a' and summa
 
 ## Fixed model names
 
-After step 1 works, run `./scripts/kyber-models.sh`. Hermes and Pi then ask for `kyber-daily`, so changing the model or engine needs no change in them. See [`models/`](../models/README.md).
+After step 1 works, run `./scripts/kyber-models.sh`, and `./scripts/kyber-up.sh service` so it all starts at boot. Hermes and Pi then ask for `kyber-daily`, so changing the model or engine needs no change in them. See [`models/`](../models/README.md).
 
 ## Optional: forge proxy for small models
 
@@ -78,7 +78,7 @@ kyber-check-endpoint --base-url http://127.0.0.1:8081/v1
 
 Pi uses the same switch: set `baseUrl` in `~/.pi/agent/models.json` to `http://127.0.0.1:8081/v1`. Set the sampling values from the model card yourself (forge's [model registry](https://github.com/antoinezambelli/forge/blob/main/docs/MODEL_REGISTRY.md) lists them), since the proxy doesn't apply its own defaults.
 
-Verify on first run: Hermes streams, and forge sends the reply only once it's complete, so check that Hermes still shows the answer and doesn't time out on long tool chains. The routing log in PR #7 can use it too, through `KYBER_LLM_URL`.
+Verify on first run: Hermes streams, and forge sends the reply only once it's complete, so check that Hermes still shows the answer and doesn't time out on long tool chains. The [routing log](../router/) can use it too, through `KYBER_LLM_URL`.
 
 ## If it breaks
 
