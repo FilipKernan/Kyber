@@ -38,7 +38,7 @@ Run these from the repo root. CI (`.github/workflows/ci.yml`, when present) runs
 | Part | Where the tests live | Run |
 |---|---|---|
 | **Rust.** Every folder with a `Cargo.toml` is its own crate (no workspace): `router/`, `mcp/`, `bots/sandbox/`, `bots/setup/`, `pi/runner/`, and any new one | `tests/*.rs` for the public API; `#[cfg(test)] mod tests` in `src/` for private helpers | `cd <crate> && cargo test --locked` (one test: `cargo test --locked <name>`). Before you call it done: `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` |
-| **Python** (stdlib `unittest`, no pytest): `gateway/`, `.claude/hooks/`, and `rig/monitor/` until its Rust port lands | `<tool>/tests/test_*.py` | `python3 -m unittest discover -s <tool>/tests -v` (all of them: loop over `git ls-files '*/tests/test_*.py'`) |
+| **Python** (stdlib `unittest`, no pytest): `gateway/`, `.claude/hooks/`, `scripts/` | `<tool>/tests/test_*.py` | `python3 -m unittest discover -s <tool>/tests -v` (all of them: loop over `git ls-files '*/tests/test_*.py'`) |
 | **TypeScript** (Pi extension, `node:test`, no build step; Node 22.18+) | `pi/tests/*.test.ts` | `node --test pi/tests/*.test.ts` |
 | **Shell** | No test runner. Keep logic out of scripts; put it in a Rust or Python tool that has tests, and call that | `shellcheck -S warning <script>` |
 

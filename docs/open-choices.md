@@ -22,7 +22,9 @@ The spec leaves these open. Each step that depends on one says so; decided ones 
 | Encryption | Optional E2EE, per deployment | E2EE always |
 | Fits the spec's "nothing leaves the rig" | Yes, fully self-hosted | Messages transit Signal's servers (encrypted) |
 
-## 2. Task board: Gitea vs markdown queue (vs Hermes Kanban)
+## 2. Task board: Gitea vs markdown queue (vs Hermes Kanban) (decided: markdown queue)
+
+**Decided 2027-01-02: the markdown queue only.** The bots don't use Hermes Kanban.
 
 | | Gitea issues | Markdown queue | Hermes Kanban (new option) |
 |---|---|---|---|
@@ -34,9 +36,9 @@ The spec leaves these open. Each step that depends on one says so; decided ones 
 
 Hermes Kanban wasn't in the spec. It could cover bot hand-offs (Hermes' side), with the markdown queue staying for Pi tasks (ICM side), which matches the spec's "Hermes keeps routing/hand-offs, ICM keeps sequential pipelines" split. Its description-based routing could also stand in for Laya until step 7.
 
-**Question:** one board for everything, or Hermes Kanban for bots + markdown folders for Pi?
+**Question (answered above):** one board for everything, or Hermes Kanban for bots + markdown folders for Pi?
 
-**Built so far (step 6):** the markdown queue, because it needs nothing new: `kyber-task list` and the read-only `kyber-tasks-mcp` read the task folders. Hermes Kanban or Gitea can sit beside it later without changing the Pi side.
+**Built so far (step 6):** the markdown queue, because it needs nothing new: `kyber-task list` and the read-only `kyber-tasks-mcp` read the task folders. It's the only board.
 
 ## 3. MCP gateway: MetaMCP vs Docker MCP Gateway (decided: Docker)
 
@@ -104,12 +106,12 @@ Not confirmed yet:
 
 Both models carry a big n-gram lookup table beside the normal weights (`per_layer_token_embd.weight`). llama.cpp memory-maps it and reads only the rows each token needs, so its precision costs disk and page cache more than VRAM. That makes a high-precision table cheap next to a high-precision backbone.
 
-- **Rule:** keep the table at Q8_0 (8-bit, about one byte per weight), even when the backbone is Q4. I read your "8 byte" as this 8-bit quant.
+- **Rule:** keep the table at Q8_0 (8-bit, about one byte per weight), even when the backbone is Q4. I read your "8 byte" as this 8-bit quant. Exception (2027-01-02): Flash-Next's table may go below Q8 if sFNX needs it.
 - **DeepSeek:** Unsloth's UD-Q3_K_XL, UD-Q4_K_XL and Q8_0 already ship a Q8_0 table. Smaller quants drop it to Q6_K, Q5_K or IQ4_NL. Relative error against BF16 is 0.0055 for Q8_0 vs 0.0762 for IQ4_NL, and the Q8_0 table is 208.9 GB. Any quant can take the Q8_0 table from the repo's `engram/` folder with `--ple <table file>` (b12233+), adding `-nr` on CPU-only machines.
 - **Avoid MXFP8 tables:** mainline llama.cpp b12818+ refuses them, and b12233 to b12817 load them but give wrong output with no error. Use Q8_0, or BF16 (393.2 GB) for lossless.
 - **Qwen 4:** ggml-org says its ~20B table is IQ4_NL in both Q4_K_M and Q8_0 (another line on the same page says Q8_0, so check the GGUF metadata). Nobody publishes a separate Q8_0 table yet, so an 8-bit table there means requantizing it ourselves (~21 GB). In mainline, `--ple` is an alias of `--shard` and loads any extra GGUF file, so it isn't tied to one model.
 
-Picks (see the [model roster](model-roster.md)): Qwen4-35B-A3B Q4_K_M as the daily driver; DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL with the Q8_0 table for overnight jobs, paging from NVMe. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
+Current picks are in the [model roster](model-roster.md), updated Dec 27; the table above is the Dec 15 reading, and its fit notes predate sFNX. DeepSeek is MIT, with 8B parameters active per prompt token and 16B per generated token.
 
 Sources: [Qwen 4 blog](https://huggingface.co/blog/qwen4), [ggml-org Qwen4 GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), [Unsloth Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [Unsloth DeepSeek-V4.1-Flash guide](https://unsloth.ai/docs/models/deepseek-v4.1-flash), [Unsloth Engram table README](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md).
 
