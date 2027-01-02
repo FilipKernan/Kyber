@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # kyber-up: run the first build steps without thinking about them.
 #
-#   ./scripts/kyber-up.sh desktop   step 1, on the desktop: local model + Hermes "kyber-lab" agent + smoke tests
+#   ./scripts/kyber-up.sh desktop   step 1: local model + Hermes "kyber-lab" agent + smoke tests + 10-turn chat
 #   ./scripts/kyber-up.sh matrix    step 2, on the machine that keeps the gateway (the rig once it exists)
+#   ./scripts/kyber-up.sh mcp       step 3: browser + paper store + Docker MCP Gateway; lab opens an arXiv page
+#   ./scripts/kyber-up.sh scout [arxiv-link]   create Scout, join it to Matrix, file one paper
+#   ./scripts/kyber-up.sh pi [again]           one tiny task through Pi; re-run after each stage
+#   ./scripts/kyber-up.sh trace [session.jsonl]  every model call of the saved tests, to spot a loop
 #   ./scripts/kyber-up.sh status    what is running, from either machine
-#   ./scripts/kyber-up.sh stop      stop the model server this script started
+#   ./scripts/kyber-up.sh stop      stop the model server and MCP gateway this script started
 #
 # Safe to re-run: every part checks what's already there and skips it.
-# It asks you only twice: before installing Hermes (if missing) and for your Matrix password.
+# It asks before installing anything (Hermes, the docker mcp plugin, Pi), and for your Matrix password.
 #
 # Defaults you can override (env vars):
 #   KYBER_MODEL     ornith, inkling, hf://owner/repo/file.gguf,      (ornith)
@@ -18,6 +22,10 @@
 #   KYBER_CTX       context window; Hermes needs >= 64K               (65536)
 #   KYBER_PROFILE   Hermes agent name                                 (kyber-lab)
 #   LLAMA_SERVER    llama-server binary                               (llama-server)
+#   KYBER_CHAT_TURNS  turns in step 1's chat test, 0 skips it      (10)
+#   KYBER_MAX_TURNS   tool-calling limit per smoke test            (30)
+#   KYBER_PAPER       arXiv link step 3 opens and Scout files      (arxiv.org/abs/1707.02342)
+#   KYBER_PAPER_TIMEOUT  seconds for each of those model runs      (900)
 #   KYBER_DSPARK    1 = speculative decoding with Inkling 2 Mini's    (off)
 #                   DSpark drafter (0.5 GB more); only for that model
 #
@@ -67,12 +75,25 @@ PIDFILE="$STATE/llama-server.pid"
 LOGFILE="$STATE/llama-server.log"
 MODELFILE="$STATE/llama-server.model"
 export KYBER_PROFILE
+KYBER_CHAT_TURNS="${KYBER_CHAT_TURNS:-10}"
+KYBER_MAX_TURNS="${KYBER_MAX_TURNS:-30}"
+KYBER_PAPER="${KYBER_PAPER:-https://arxiv.org/abs/1707.02342}"
+PROXY_URL="http://127.0.0.1:8090/v1"   # fixed endpoint names (kyber-daily etc.), if you use them
+GATEWAY_PID="$STATE/mcp-gateway.pid"
+GATEWAY_LOG="$STATE/mcp-gateway.log"
+GATEWAY_RUN="$ROOT/mcp/out/docker/run.sh"
+# The Docker MCP Gateway plugin release this was tested with.
+PLUGIN_VERSION=v0.44.3
+PLUGIN_SHA256=e4df4c2dcc013011519da70a546589d8db0c1461a0050070239339675cfca98c
+PLUGIN_URL="https://github.com/docker/mcp-gateway/releases/download/$PLUGIN_VERSION/docker-mcp-linux-amd64.tar.gz"
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   \033[32mok\033[0m   %s\n' "$*"; }
 warn() { printf '   \033[33mwarn\033[0m %s\n' "$*"; }
 die()  { printf '   \033[31mstop\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+steps() { python3 "$ROOT/scripts/kyber_steps.py" "$@"; }
+confirm() { local ans; read -r -p "   $1 [y/N] " ans || ans=""; [[ "$ans" =~ ^[Yy]$ ]]; }
 server_up() { curl -fsS "$BASE_URL/models" >/dev/null 2>&1; }
 server_id() { curl -fsS "$BASE_URL/models" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0]["id"])'; }
 # True when the pid file names a llama-server that is still running. After a crash or reboot
@@ -219,32 +240,71 @@ speed() {
   ok "decode ${TOKS} tok/s"
 }
 
+on_proxy() { [[ "$(hermes -p "$1" config get model.base_url 2>/dev/null)" == "$PROXY_URL" ]]; }
+
+# What a new agent or Pi should talk to: the fixed names if kyber-lab already uses them
+# (scripts/kyber-models.sh), else the model server itself. Sets USE_URL and USE_MODEL.
+model_target() {
+  USE_URL="$BASE_URL" USE_MODEL="$KYBER_ALIAS"
+  if have hermes && on_proxy "$KYBER_PROFILE"; then USE_URL="$PROXY_URL" USE_MODEL=kyber-daily; fi
+}
+
+# Small models do better with every tool listed up front than with Hermes' tool search,
+# which adds a look-up call or two before each real one.
+all_tools_upfront() { hermes -p "$1" config set tools.tool_search.enabled off >/dev/null; }
+
 hermes_agent() {
   say "Hermes agent '$KYBER_PROFILE'"
-  "$ROOT/hermes/setup-profile.sh" "$KYBER_ALIAS" "$BASE_URL" | sed 's/^/   /'
+  if on_proxy "$KYBER_PROFILE"; then
+    ok "model settings left alone: it points at the endpoint proxy ($PROXY_URL)"
+    warn "the tests below go through that proxy, so it has to be running"
+  else
+    "$ROOT/hermes/setup-profile.sh" "$KYBER_ALIAS" "$BASE_URL" | sed 's/^/   /'
+  fi
+  all_tools_upfront "$KYBER_PROFILE"
   hermes -p "$KYBER_PROFILE" doctor 2>&1 | sed 's/^/   /' || warn "doctor reported problems (above)"
 }
 
-# One smoke prompt, run in folder $1 with toolsets $2. Sets OUT, RC (124 = timed out) and TOOK.
+# One prompt to agent $1 with toolsets $2, in folder $3, at most $4 seconds.
+# Sets OUT, RC (124 = timed out) and TOOK.
 ask() {
   local start=$SECONDS
   RC=0
-  OUT="$(cd "$1" && timeout 300 hermes -p "$KYBER_PROFILE" chat -Q -t "$2" -q "$3" 2>&1)" || RC=$?
+  OUT="$(cd "$3" && timeout "$4" hermes -p "$1" chat -Q --max-turns "$KYBER_MAX_TURNS" -t "$2" -q "$5" 2>&1)" || RC=$?
   TOOK=$((SECONDS - start))
 }
 
-# After a failed smoke test: show the output, keep the session, and say what went wrong.
-explain() {
-  local id file="$STATE/smoke-$1.jsonl"
-  tail -8 <<<"$OUT" | sed 's/^/        /'
-  rm -f "$file"
+# Saves the session of the last `ask` by agent $1 to $2, if hermes named one.
+export_session() {
+  local id
+  rm -f "$2"
   id="$(sed -n 's/^session_id: *\([^ ]*\).*/\1/p' <<<"$OUT" | tail -1)"
-  if [[ -n "$id" ]]; then
-    timeout 60 hermes -p "$KYBER_PROFILE" sessions export "$file" --session-id "$id" >/dev/null 2>&1 || true
-  fi
-  python3 -I "$ROOT/scripts/smoke_diagnose.py" "$RC" "$TOOK" "$file" | sed 's/^/        /'
-  if [[ -s "$file" ]]; then echo "        full session (has your system prompt): $file"
-  else echo "        no session saved; find it with: hermes -p $KYBER_PROFILE sessions list --all"; fi
+  [[ -n "$id" ]] || return 0
+  timeout 60 hermes -p "$1" sessions export "$2" --session-id "$id" >/dev/null 2>&1 || true
+}
+
+# "3 model calls, 2 tool calls" and any loop warning, from a saved session.
+calls_summary() {
+  [[ -s "$1" ]] || return 0
+  python3 -I "$ROOT/scripts/smoke_diagnose.py" --trace "$1" | grep -E '^([0-9]+ model calls|loop:|long:)' || true
+}
+
+# After a failed test: show the output and say what went wrong. $1 agent, $2 saved session.
+explain() {
+  tail -8 <<<"$OUT" | sed 's/^/        /'
+  python3 -I "$ROOT/scripts/smoke_diagnose.py" "$RC" "$TOOK" "$2" | sed 's/^/        /'
+  if [[ -s "$2" ]]; then
+    echo "        every model call:  $0 trace $2"
+    echo "        full session (has your system prompt): $2"
+  else echo "        no session saved; find it with: hermes -p $1 sessions list --all"; fi
+}
+
+# Records one smoke test: $1 name, $2 label, $3 verdict (pass/fail), $4 what was seen.
+verdict() {
+  local file="$STATE/smoke-$1.jsonl" line
+  export_session "$KYBER_PROFILE" "$file"
+  if [[ "$3" == pass ]]; then ok "$4"; else warn "$4"; explain "$KYBER_PROFILE" "$file"; fi
+  while IFS= read -r line; do [[ -z "$line" ]] || echo "        $2 tool: $line"; done <<<"$(calls_summary "$file")"
 }
 
 smoke() {
@@ -253,20 +313,30 @@ smoke() {
   head -c 2000 /dev/zero >"$dir/notes.txt"
   head -c 200000 /dev/zero >"$dir/big-one.log"
   head -c 50000 /dev/zero >"$dir/data.csv"
-  ask "$dir" file "List the files in this folder and tell me which one is largest. Reply with only that file's name."
-  local a="$OUT"
-  if grep -qF "big-one.log" <<<"$a" && ! grep -qE 'notes\.txt|data\.csv' <<<"$a"; then SMOKE1=pass; ok "file tool: found the largest file"
-  else SMOKE1=fail; warn "file tool: the answer didn't name big-one.log alone"; explain file; fi
-  ask "$dir" file,terminal "Run 'uname -a' and tell me the kernel version."
-  local b="$OUT"
-  if grep -qF "$(uname -r | cut -d- -f1)" <<<"$b"; then SMOKE2=pass; ok "terminal tool: reported the kernel"
-  else SMOKE2=fail; warn "terminal tool: kernel version not in the answer"; explain terminal; fi
+  ask "$KYBER_PROFILE" file "$dir" 300 "List the files in this folder and tell me which one is largest. Reply with only that file's name."
+  if grep -qF "big-one.log" <<<"$OUT" && ! grep -qE 'notes\.txt|data\.csv' <<<"$OUT"; then SMOKE1=pass
+    verdict file file pass "file tool: found the largest file"
+  else SMOKE1=fail; verdict file file fail "file tool: the answer didn't name big-one.log alone"; fi
+  ask "$KYBER_PROFILE" file,terminal "$dir" 300 "Run 'uname -a' and tell me the kernel version."
+  if grep -qF "$(uname -r | cut -d- -f1)" <<<"$OUT"; then SMOKE2=pass
+    verdict terminal terminal pass "terminal tool: reported the kernel"
+  else SMOKE2=fail; verdict terminal terminal fail "terminal tool: kernel version not in the answer"; fi
   rm -rf "$dir"
+}
+
+chat_test() {
+  CHAT=skipped
+  [[ "$KYBER_CHAT_TURNS" != 0 ]] || return 0
+  say "$KYBER_CHAT_TURNS-turn chat"
+  local out rc=0
+  # Not a pipe into sed: each turn can take a minute, and you should see it arrive.
+  steps chat "$KYBER_PROFILE" "$KYBER_CHAT_TURNS" || rc=$?
+  if [[ $rc == 0 ]]; then CHAT=pass; else CHAT=fail; fi
 }
 
 log_row() {
   local log="$ROOT/docs/model-log.md" today; today="$(date +%F)"
-  local row="| $today | $RUN_MODEL | llama-server --jinja, $SETTINGS, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2 | | kyber-up.sh |"
+  local row="| $today | $RUN_MODEL | llama-server --jinja, $SETTINGS, -np 1 | $KYBER_CTX | $TOOL_HITS | $TOKS | file: $SMOKE1, terminal: $SMOKE2, $KYBER_CHAT_TURNS-turn: $CHAT | | kyber-up.sh |"
   # Replace the row this script wrote today for this model; leave hand-edited rows alone.
   python3 -I - "$log" "| $today | $RUN_MODEL |" "$row" <<'PY'
 import sys
@@ -289,13 +359,14 @@ cmd_desktop() {
   speed
   hermes_agent
   smoke
+  chat_test
   log_row
-  [[ "$SMOKE1" == pass && "$SMOKE2" == pass ]] ||
-    die "Step 1 not done: smoke tests were file: $SMOKE1, terminal: $SMOKE2. Fix that and re-run."
+  [[ "$SMOKE1" == pass && "$SMOKE2" == pass && "$CHAT" != fail ]] ||
+    die "Step 1 not done: smoke tests were file: $SMOKE1, terminal: $SMOKE2, chat: $CHAT. Fix that and re-run."
   say "Step 1 done"
   echo "   Talk to it:  hermes -p $KYBER_PROFILE chat"
   echo "   Server keeps running in the background; stop it with: $0 stop"
-  echo "   Next on the rig (or this box for now): $0 matrix"
+  echo "   Next: $0 matrix (if not done), then $0 mcp"
 }
 
 # ----------------------------------------------------------------------------- step 2
@@ -330,12 +401,324 @@ cmd_matrix() {
   echo "   Bots that show 'skipped' get wired after step 5 (kyber-bots apply), then re-run: $0 matrix"
 }
 
+# ----------------------------------------------------------------------------- step 3
+
+need_server() {
+  server_up || die "the model server isn't answering on :$KYBER_PORT. Run: $0 desktop"
+}
+
+hermes_home() { echo "${HERMES_HOME:-$HOME/.hermes}"; }
+
+need_mcp_tools() {
+  say "Checking tools"
+  have python3 || die "python3 not found"
+  have curl || die "curl not found"
+  have cargo || die "cargo not found: install Rust from https://rustup.rs, then re-run"
+  have hermes || die "hermes not found. Run: $0 desktop"
+  [[ -d "$(hermes_home)/profiles/$KYBER_PROFILE" ]] || die "no Hermes agent '$KYBER_PROFILE' yet. Run: $0 desktop"
+  need_server
+  have docker || die "docker not found"
+  docker info >/dev/null 2>&1 || die "docker isn't usable. Is the daemon running, and are you in the docker group?
+         (sudo usermod -aG docker \$USER, then log in again)"
+  docker compose version >/dev/null 2>&1 || die "docker compose not found"
+  if ! docker mcp version >/dev/null 2>&1; then
+    warn "The 'docker mcp' plugin (Docker MCP Gateway $PLUGIN_VERSION) isn't installed."
+    [[ "$(uname -m)" == x86_64 ]] || die "only the x86_64 plugin is pinned here; see https://github.com/docker/mcp-gateway"
+    confirm "Download it into ~/.docker/cli-plugins?" || die "Install the plugin, then re-run."
+    steps install-plugin "$PLUGIN_URL" "$PLUGIN_SHA256" "$HOME/.docker/cli-plugins" || die "couldn't install the plugin (above)"
+    docker mcp version >/dev/null 2>&1 || die "the plugin is installed but 'docker mcp version' fails"
+  fi
+  ok "hermes, docker, docker mcp"
+}
+
+# Sets KYBER_MCP and KYBER_BOTS to built binaries, unless you point them somewhere.
+build_kyber_tools() {
+  say "Building Kyber's tools (a few minutes the first time)"
+  if [[ -z "${KYBER_MCP:-}" ]]; then
+    cargo build -q --release --locked --manifest-path "$ROOT/mcp/Cargo.toml" --bin kyber-mcp || die "kyber-mcp didn't build (above)"
+    KYBER_MCP="$ROOT/mcp/target/release/kyber-mcp"
+  fi
+  if [[ -z "${KYBER_BOTS:-}" ]]; then
+    cargo build -q --release --locked --manifest-path "$ROOT/bots/setup/Cargo.toml" || die "kyber-bots didn't build (above)"
+    KYBER_BOTS="$ROOT/bots/setup/target/release/kyber-bots"
+  fi
+  export KYBER_MCP KYBER_BOTS
+  ok "kyber-mcp, kyber-bots"
+}
+
+# True while the gateway this script started is running (its whole process group).
+gateway_ours() {
+  local pid
+  [[ -f "$GATEWAY_PID" ]] || return 1
+  pid="$(cat "$GATEWAY_PID")"
+  ps -ww -eo pgid=,args= 2>/dev/null | awk -v g="$pid" '$1 == g && /gateway|run\.sh/ { found = 1 } END { exit !found }'
+}
+
+gateway_stop() {
+  gateway_ours || return 1
+  local pid; pid="$(cat "$GATEWAY_PID")"
+  kill -- "-$pid" 2>/dev/null || true
+  for _ in $(seq 50); do gateway_ours || break; sleep 0.2; done
+  rm -f "$GATEWAY_PID"
+}
+
+gateway_start() {
+  say "MCP gateway"
+  gateway_stop || true   # restarted every time, so it serves the current tools and keys
+  setsid nohup "$GATEWAY_RUN" >"$GATEWAY_LOG" 2>&1 </dev/null &
+  echo $! >"$GATEWAY_PID"
+  local port ports
+  ports="$(sed -n 's/.*--port \([0-9]*\).*/\1/p' "$GATEWAY_RUN" | sort -u)"
+  [[ -n "$ports" ]] || die "no endpoints in $GATEWAY_RUN"
+  for port in $ports; do
+    for _ in $(seq 120); do
+      curl -s --noproxy 127.0.0.1 -o /dev/null "http://127.0.0.1:$port/mcp" && continue 2
+      gateway_ours || { tail -5 "$GATEWAY_LOG"; die "the gateway exited; see $GATEWAY_LOG and $ROOT/mcp/out/docker/logs/"; }
+      sleep 1
+    done
+    die "nothing answers on :$port after 2 min. Likely cause: the port is taken, or see $ROOT/mcp/out/docker/logs/"
+  done
+  ok "serving on ports $(echo $ports) (logs: mcp/out/docker/logs/)"
+}
+
+# A running Hermes gateway (the Matrix one, or the background one `hermes chat` starts) keeps
+# the config it started with, so new tools never show up in it until it's restarted.
+reload_hermes() {
+  if grep -q "Stopped" <<<"$(hermes gateway stop 2>&1 || true)"; then
+    warn "stopped the running Hermes gateway so it reloads; start Matrix again with: hermes gateway run"
+  fi
+}
+
+# Hermes has to be able to reach agent $1's endpoint itself.
+hermes_mcp_check() {
+  local out
+  out="$(timeout 120 hermes -p "$1" mcp test kyber 2>&1 || true)"
+  if grep -q "Connected" <<<"$out"; then ok "Hermes '$1' reaches its MCP tools"; return; fi
+  sed 's/^/        /' <<<"$out" | tail -6
+  grep -q "'mcp' Python SDK" <<<"$out" && die "Hermes is missing its MCP package. Run: hermes pm install --extra mcp
+         then stop any running 'hermes gateway', and re-run."
+  die "Hermes '$1' can't reach its MCP endpoint (above). If a 'hermes gateway' was already running, restart it and re-run."
+}
+
+PAPER_TIMEOUT="${KYBER_PAPER_TIMEOUT:-900}"
+
+cmd_mcp() {
+  need_mcp_tools
+  say "Browser and paper store (the first run downloads and builds for a while)"
+  docker compose -f "$ROOT/mcp/compose.yaml" up -d --build playwright papers ||
+    die "the containers didn't start (above). Likely causes: no disk space (df -h /), or ports 8931/8940 in use."
+  ok "playwright, papers"
+  build_kyber_tools
+
+  say "Gateway setup (Docker MCP Gateway)"
+  { "$KYBER_MCP" --backend docker && "$KYBER_MCP" --backend docker keys; } | sed 's/^/   /' || die "kyber-mcp failed (above)"
+  "$ROOT/mcp/out/docker/setup.sh" >"$STATE/mcp-setup.log" 2>&1 ||
+    { tail -5 "$STATE/mcp-setup.log"; die "the gateway profiles weren't created; see $STATE/mcp-setup.log"; }
+  ok "one profile and token per bot endpoint"
+  gateway_start
+
+  say "Giving '$KYBER_PROFILE' its tools"
+  "$KYBER_BOTS" apply lab >"$STATE/kyber-bots.log" 2>&1 || { tail -15 "$STATE/kyber-bots.log"; die "kyber-bots failed (above)"; }
+  "$KYBER_MCP" --backend docker hermes-env | sed 's/^/   /' || die "couldn't write the gateway keys into Hermes"
+  all_tools_upfront "$KYBER_PROFILE"
+  ok "config.yaml and .env written (old config kept as config.yaml.bak-<time>)"
+  reload_hermes
+
+  say "Check 1: the gateway opens the page (no model involved)"
+  local title
+  title="$(steps arxiv kyber-lab "$KYBER_PAPER")" || die "the gateway couldn't open $KYBER_PAPER (above)"
+  ok "page title: $title"
+
+  say "Check 2: lab opens it itself"
+  hermes_mcp_check "$KYBER_PROFILE"
+  local dir file="$STATE/mcp-lab.jsonl"
+  dir="$(mktemp -d)"
+  ask "$KYBER_PROFILE" kyber "$dir" "$PAPER_TIMEOUT" "Call browser_navigate with the URL $KYBER_PAPER, then reply with only the page title."
+  rm -rf "$dir"
+  export_session "$KYBER_PROFILE" "$file"
+  if grep -qiF -- "$title" <<<"$OUT" && grep -q browser_navigate "$file" 2>/dev/null; then
+    ok "lab opened the page"; calls_summary "$file" | sed 's/^/        /'
+  else
+    warn "lab didn't come back with the page title"; explain "$KYBER_PROFILE" "$file"
+    die "Step 3 not done: the gateway works (check 1), the model didn't use it (above)."
+  fi
+  say "Step 3 done"
+  echo "   Next: $0 scout"
+}
+
+# ----------------------------------------------------------------------------- Scout
+
+connect_matrix() {
+  say "Matrix"
+  MATRIX=skipped
+  local secrets="${KYBER_MATRIX_SECRETS:-$HOME/.config/kyber/matrix}"
+  if [[ ! -f "$secrets/filip.json" ]]; then
+    warn "no Matrix accounts on this machine yet; run '$0 matrix', then '$0 scout' again"
+    return
+  fi
+  local mx=(python3 "$ROOT/gateway/kyber_matrix.py") verb
+  for verb in accounts rooms "hermes-env scout"; do
+    # shellcheck disable=SC2086  # "hermes-env scout" is two arguments
+    "${mx[@]}" $verb || die "matrix '$verb' failed (above). Is Synapse up? curl http://127.0.0.1:8008/health"
+  done
+  MATRIX="done"
+}
+
+cmd_scout() {
+  [[ $# -eq 0 ]] || KYBER_PAPER="$1"
+  say "Checking"
+  have hermes || die "hermes not found. Run: $0 desktop"
+  need_server
+  local title rc=0
+  title="$(steps paper kyber-scout "$KYBER_PAPER")" || rc=$?
+  [[ $rc -le 1 ]] || die "Scout's paper tools aren't reachable (above). Run: $0 mcp"
+  ok "model server, paper store"
+  build_kyber_tools
+
+  say "Scout"
+  "$KYBER_BOTS" apply scout >"$STATE/kyber-bots.log" 2>&1 || { tail -15 "$STATE/kyber-bots.log"; die "kyber-bots failed (above)"; }
+  "$KYBER_MCP" --backend docker hermes-env | sed 's/^/   /' || die "couldn't write the gateway keys into Hermes"
+  if on_proxy scout; then ok "model settings left alone (endpoint proxy)"
+  else
+    model_target
+    hermes -p scout config set model.provider custom >/dev/null
+    hermes -p scout config set model.base_url "$USE_URL" >/dev/null
+    hermes -p scout config set model.default "$USE_MODEL" >/dev/null
+  fi
+  all_tools_upfront scout
+  # Scout reads web pages, and until step 4 gives it a sandbox its shell would be this machine.
+  local where
+  for where in cli matrix cron; do
+    hermes -p scout tools disable --platform "$where" terminal code_execution file >/dev/null ||
+      die "couldn't turn off Scout's shell and file tools"
+  done
+  ok "Scout is set up: paper and browser tools, no shell or file access, cron paused"
+  connect_matrix
+  reload_hermes
+
+  say "Filing one paper: $KYBER_PAPER"
+  if [[ $rc == 0 ]]; then
+    ok "already filed: $title"
+  else
+    hermes_mcp_check scout
+    local dir file="$STATE/scout.jsonl"
+    dir="$(mktemp -d)"
+    echo "   this can take several minutes"
+    ask scout kyber "$dir" "$PAPER_TIMEOUT" "File this one paper: $KYBER_PAPER
+Open it with browser_navigate, then call add_paper once with its title, url, authors, year, the abstract exactly as published, and one to three tags. Skip citations. Reply with one line: title, link, tags."
+    rm -rf "$dir"
+    export_session scout "$file"
+    title="$(steps paper kyber-scout "$KYBER_PAPER")" || { explain scout "$file"; die "the paper isn't in the store after Scout's run (above)"; }
+    ok "filed: $title"
+    calls_summary "$file" | sed 's/^/        /'
+  fi
+  [[ "$MATRIX" == "done" ]] || die "Not done: the paper is filed, but Scout isn't in Matrix yet (see Matrix above)."
+  say "Scout done"
+  echo "   Start the Matrix gateway (hermes gateway run), then write '@scout hello' in #kyber."
+}
+
+# ----------------------------------------------------------------------------- one task through Pi
+
+PI_VERSION=1.12.0
+PI_TASK=smoke1
+
+need_pi() {
+  say "Checking tools"
+  have git || die "git not found"
+  have python3 || die "python3 not found"
+  have cargo || die "cargo not found: install Rust from https://rustup.rs, then re-run"
+  need_server
+  local pi="${KYBER_PI_BIN:-pi}" node
+  node="$(node --version 2>/dev/null || echo v0)"
+  # Pi needs Node 22.19 or newer; Ubuntu's own package is far older.
+  printf '22.19.0\n%s\n' "${node#v}" | sort -V -C ||
+    die "Pi needs Node 22.19 or newer (found $node). Install it from https://nodejs.org (or with nvm), then re-run."
+  if ! have "$pi"; then
+    warn "Pi isn't installed."
+    confirm "Install it with npm into ~/.local (npm install -g --prefix ~/.local @earendil-works/pi-coding-agent@$PI_VERSION)?" ||
+      die "Install Pi, then re-run."
+    npm install -g --prefix "$HOME/.local" "@earendil-works/pi-coding-agent@$PI_VERSION" || die "npm install failed (above)"
+    export PATH="$HOME/.local/bin:$PATH"
+    have "$pi" || die "installed, but 'pi' isn't on PATH. Add ~/.local/bin to PATH and re-run."
+  fi
+  ok "git, node $node, pi"
+  if [[ -z "${KYBER_TASK:-}" ]]; then
+    say "Building the task runner (a few minutes the first time)"
+    cargo build -q --release --locked --manifest-path "$ROOT/pi/runner/Cargo.toml" || die "kyber-task didn't build (above)"
+    KYBER_TASK="$ROOT/pi/runner/target/release/kyber-task"
+    ok "kyber-task"
+  fi
+}
+
+# A throwaway repo with one function, no Own zones, so the task needs no code from you.
+make_smoke_repo() {
+  [[ -d "$1/.git" ]] && return 0
+  mkdir -p "$1"
+  printf 'def add(a, b):\n    return a + b\n' >"$1/calc.py"
+  printf 'import unittest\n\nimport calc\n\n\nclass CalcTests(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(calc.add(2, 3), 5)\n' >"$1/test_calc.py"
+  printf 'version: 1\ndefault: delegate\nzones:\n  own: []\n  delegate: ["**"]\n' >"$1/zones.yaml"
+  printf '__pycache__/\n' >"$1/.gitignore"
+  git -C "$1" init -q -b main &&
+    git -C "$1" add -A &&
+    git -C "$1" -c user.name=kyber -c user.email=kyber@localhost commit -q -m "Smoke repo for Pi" ||
+    die "couldn't create the smoke repo in $1"
+}
+
+task_stage() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["stage"])' "$1"; }
+
+cmd_pi() {
+  need_pi
+  local repo="${KYBER_PI_SMOKE_REPO:-$HOME/kyber/pi-smoke-repo}" tasks="${KYBER_TASKS_DIR:-$HOME/kyber/tasks}"
+  local state="$tasks/task-$PI_TASK/state.json" stage marker
+  # Pi gets its own settings folder that only knows the local model, so nothing of yours is
+  # changed and no task can end up on a cloud model.
+  export PI_CODING_AGENT_DIR="$STATE/pi-agent"
+  model_target
+  steps pi-config "$PI_CODING_AGENT_DIR" "$USE_URL" "$USE_MODEL" "$KYBER_CTX"
+
+  if [[ ! -f "$state" ]]; then
+    say "New task"
+    make_smoke_repo "$repo"
+    "$KYBER_TASK" new "$PI_TASK" "Add double" "Add a function double(n) to calc.py, with a unittest in test_calc.py." \
+      --repo "$repo" --test "python3 -m unittest -q" | sed 's/^/   /' || die "couldn't create the task (above)"
+  fi
+
+  stage="$(task_stage "$state")"
+  if [[ "${1:-}" != again && "$stage" != "done" ]] && "$KYBER_TASK" check "$PI_TASK" >/dev/null 2>&1; then
+    "$KYBER_TASK" advance "$PI_TASK" | sed 's/^/   /' || die "couldn't move to the next stage (above)"
+    stage="$(task_stage "$state")"
+  fi
+  if [[ "$stage" == "done" ]]; then
+    say "Task done: all five stages passed"
+    echo "   Log what went wrong in docs/model-log.md (ICM stage test column)."
+    return
+  fi
+
+  say "Stage $stage"
+  marker="$STATE/pi-$PI_TASK-$stage"
+  if [[ "${1:-}" == again || ! -f "$marker" ]]; then
+    rm -f "$marker"
+    echo "   Pi opens now. When it has finished writing, type /quit to come back here."
+    "$KYBER_TASK" pi "$PI_TASK" || die "Pi ended with an error (above). Check the model server: $0 status"
+    touch "$marker"
+  fi
+  if "$KYBER_TASK" check "$PI_TASK" | sed 's/^/   /'; then
+    ok "the gate is open. Run '$0 pi' to move on."
+  else
+    echo "   Your turn: read and edit $tasks/task-$PI_TASK/$stage/out.md,"
+    echo "   and tick the gate boxes in $tasks/task-$PI_TASK/$stage/CONTEXT.md."
+    echo "   Then run '$0 pi' again. If Pi's output was no good: '$0 pi again'."
+  fi
+}
+
 # ----------------------------------------------------------------------------- misc
 
 cmd_status() {
   say "Model server"
   if server_up; then ok "$BASE_URL up"; else warn "not running on :$KYBER_PORT"; fi
   if ours; then ok "started by kyber-up (pid $(cat "$PIDFILE"))"; fi
+  say "MCP gateway"
+  if gateway_ours; then ok "started by kyber-up (pid $(cat "$GATEWAY_PID"))"; else warn "not running"; fi
   say "Hermes"
   if have hermes; then hermes profile list 2>/dev/null | sed 's/^/   /'; else warn "not installed"; fi
   say "Matrix"
@@ -344,7 +727,18 @@ cmd_status() {
   else warn "no homeserver on this machine"; fi
 }
 
+cmd_trace() {
+  local files=("$@") f
+  [[ $# -gt 0 ]] || files=("$STATE"/*.jsonl)
+  for f in "${files[@]}"; do
+    [[ -s "$f" ]] || die "no saved session at $f; run a step first ($0 desktop)"
+    say "$f"
+    python3 -I "$ROOT/scripts/smoke_diagnose.py" --trace "$f" | sed 's/^/   /'
+  done
+}
+
 cmd_stop() {
+  if gateway_stop; then ok "stopped the MCP gateway"; fi
   if ours; then
     kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE" && ok "stopped llama-server"
   else
@@ -357,5 +751,9 @@ case "${1:-}" in
   matrix)  cmd_matrix ;;
   status)  cmd_status ;;
   stop)    cmd_stop ;;
+  trace)   shift; cmd_trace "$@" ;;
+  mcp)     cmd_mcp ;;
+  scout)   shift; cmd_scout "$@" ;;
+  pi)      shift; cmd_pi "$@" ;;
   *) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

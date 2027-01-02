@@ -1,0 +1,28 @@
+[package]
+name = "kyber-models"
+version = "0.1.0"
+edition = "2024"
+description = "Kyber's fixed model names (kyber-daily, kyber-heavy, kyber-overnight): proxy, setup and check"
+publish = false
+
+# Standalone crate: keeps it out of any workspace a later step adds above it.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+kyber-bots = { path = "../bots/setup" }
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_norway = "0.9"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"

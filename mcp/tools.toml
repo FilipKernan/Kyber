@@ -12,8 +12,8 @@
 # Entries are "server:tool". "server:*" means every tool of that server.
 
 [gateway]
-# Open choice 3. Both render from the same matrix.
-backend = "metamcp"                 # "metamcp" | "docker"
+# Open choice 3, decided 2027-01-01: Docker MCP Gateway. Both render from the same matrix.
+backend = "docker"                  # "metamcp" | "docker"
 metamcp_url = "http://127.0.0.1:12008/metamcp"
 docker_host = "127.0.0.1"
 docker_base_port = 8811             # docker backend: one port per endpoint, counting up

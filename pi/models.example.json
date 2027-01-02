@@ -2,11 +2,13 @@
   "$schema": "https://pi.dev/schemas/models.schema.json",
   "providers": {
     "kyber-local": {
-      "baseUrl": "http://127.0.0.1:8080/v1",
+      "baseUrl": "http://127.0.0.1:8090/v1",
       "api": "openai-completions",
       "apiKey": "local",
       "models": [
-        { "id": "REPLACE_WITH_MODEL_ID_FROM_/v1/models" }
+        { "id": "kyber-daily", "contextWindow": 65536 },
+        { "id": "kyber-heavy", "contextWindow": 65536 },
+        { "id": "kyber-overnight", "contextWindow": 65536 }
       ]
     }
   }
