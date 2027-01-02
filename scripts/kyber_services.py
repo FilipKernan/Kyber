@@ -19,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import kyber_deps
+
 ROOT = Path(__file__).resolve().parent.parent
 HOME = Path.home()
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
@@ -59,6 +61,15 @@ def active(unit: str) -> bool:
     return run("systemctl", "--user", "is-active", "--quiet", unit) == 0
 
 
+def ensure(tool: str, env: dict | None = None) -> kyber_deps.Deps:
+    deps = kyber_deps.Deps(env=env)
+    try:
+        deps.ensure(tool)
+    except kyber_deps.DepError as e:
+        die(str(e))
+    return deps
+
+
 # --------------------------------------------------------------------------- settings
 
 def settings() -> dict[str, str]:
@@ -74,10 +85,8 @@ def settings() -> dict[str, str]:
         values.update(line.split("=", 1) for line in ENV_FILE.read_text().splitlines() if "=" in line)
     values.update({k: os.environ[k] for k in KEPT if os.environ.get(k)})
     wanted = values.get("LLAMA_SERVER", "llama-server")
-    found = shutil.which(wanted)
-    if not found:
-        die(f"{wanted} not found; put it on PATH or set LLAMA_SERVER to the binary, then re-run")
-    values["LLAMA_SERVER"] = os.path.abspath(found)
+    found = ensure("llama-server", {**os.environ, "LLAMA_SERVER": wanted}).env["LLAMA_SERVER"]
+    values["LLAMA_SERVER"] = os.path.abspath(shutil.which(found))
     values["PATH"] = os.environ["PATH"]   # services start with a bare PATH
     return values
 
@@ -139,11 +148,11 @@ def units() -> dict[str, str]:
 
 def build(planned: dict[str, str]) -> None:
     crates = {PROXY: ["models"], GATEWAY: ["mcp", "--bin", "kyber-mcp"], MONITOR: ["rig/monitor"]}
-    env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
+    env = {k: v for k, v in ensure("cargo").env.items() if k != "CARGO_TARGET_DIR"}
     for unit, (crate, *extra) in crates.items():
         if unit in planned:
             say(f"building {crate} (a few minutes the first time)")
-            if run("cargo", "build", "-q", "--release", "--locked", "--manifest-path",
+            if run(shutil.which("cargo", path=env["PATH"]), "build", "-q", "--release", "--locked", "--manifest-path",
                    str(ROOT / crate / "Cargo.toml"), *extra, env=env):
                 die(f"{crate} didn't build (above)")
 

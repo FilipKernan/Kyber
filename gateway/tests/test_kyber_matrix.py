@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 import tempfile
 import threading
 import unittest
@@ -398,22 +399,44 @@ class KyberMatrixTest(unittest.TestCase):
 class OldPythonTests(unittest.TestCase):
     """Ubuntu 22.04 ships Python 3.10, which has no tomllib; apt's python3-tomli stands in."""
 
-    def load(self, tomli_source):
+    def load(self, tomli_source, env=None):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "tomli.py").write_text(tomli_source)
             code = ("import sys; sys.modules['tomllib'] = None; sys.path[:0] = [sys.argv[1], sys.argv[2]]; "
                     "import kyber_matrix; print(kyber_matrix.load_accounts())")
-            return subprocess.run([sys.executable, "-c", code, tmp, str(HERE)], text=True, capture_output=True)
+            env = dict(os.environ, XDG_STATE_HOME=str(Path(tmp) / "state"), **(env or {}))
+            return subprocess.run([sys.executable, "-c", code, tmp, str(HERE)], text=True,
+                                  capture_output=True, env=env)
 
     def test_tomli_is_used_without_tomllib(self):
         r = self.load("def loads(text): return {'account': [{'user': 'from-tomli'}]}\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("from-tomli", r.stdout)
 
-    def test_without_either_it_says_what_to_install(self):
-        r = self.load("raise ImportError('not installed')\n")
+    # "No tomli" here is a tomli that fails to import once, then the fetched copy is found.
+    def fetched(self, url_of):
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel = Path(tmp) / "tomli.whl"
+            with zipfile.ZipFile(wheel, "w") as z:
+                z.writestr("tomli/__init__.py", "def loads(text): return {'account': [{'user': 'fetched'}]}\n")
+            pins = Path(tmp) / "pins.json"
+            pins.write_text(json.dumps({"tomli": {"version": "9", "any": {
+                "url": url_of(wheel), "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}}}))
+            code = ("import sys; sys.modules['tomllib'] = None; sys.path.insert(0, sys.argv[1]); "
+                    "sys.path = [p for p in sys.path if 'site-packages' not in p and 'dist-packages' not in p]; "
+                    "import kyber_matrix; print(kyber_matrix.load_accounts())")
+            env = dict(os.environ, XDG_STATE_HOME=str(Path(tmp) / "state"), KYBER_DEPS_PINS=str(pins))
+            return subprocess.run([sys.executable, "-c", code, str(HERE)], text=True, capture_output=True, env=env)
+
+    def test_without_either_a_pinned_copy_is_fetched(self):
+        r = self.fetched(lambda wheel: wheel.as_uri())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("fetched", r.stdout)
+
+    def test_a_failed_fetch_is_a_message_not_a_traceback(self):
+        r = self.fetched(lambda wheel: wheel.as_uri() + ".gone")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("sudo apt install python3-tomli", r.stderr)
+        self.assertIn("couldn't download", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
 

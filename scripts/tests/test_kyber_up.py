@@ -1,4 +1,6 @@
 """Tests for scripts/kyber-up.sh, run against stub hermes, llama-server and cargo. Offline."""
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -6,10 +8,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -77,6 +81,8 @@ elif " chat " in f" {a} ":
 """
 
 CARGO = """
+import sys
+if "--version" in sys.argv: sys.exit(print("cargo 1.101.0"))
 print("PASS  structured tool calls 5/5")
 print("\\nReady for Hermes.")
 """
@@ -220,12 +226,29 @@ class KyberUpTests(unittest.TestCase):
         self.started_with(PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin")
         self.assertEqual(self.hf_calls(), [])
 
-    def test_missing_hf_says_what_to_install(self):
+    def fake_pins(self, **pins):
+        path = self.tmp / "pins.json"
+        path.write_text(json.dumps(dict(pins, arch="x86_64")))
+        return str(path)
+
+    def asset(self, name, data):
+        path = self.tmp / name
+        path.write_bytes(data)
+        return {"url": path.as_uri(), "sha256": hashlib.sha256(data).hexdigest()}
+
+    def test_missing_hf_is_installed_and_reported(self):
         (self.tmp / "bin" / "hf").unlink()
-        r = self.up(PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin")
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("pipx install huggingface_hub", r.stderr)
-        self.assertFalse(self.starts.exists())
+        uv = (f'#!/bin/sh\nmkdir -p "$UV_TOOL_BIN_DIR"\ncat >"$UV_TOOL_BIN_DIR/hf" <<\'HFEOF\'\n'
+              f'#!{sys.executable}\n{HF}\nHFEOF\nchmod 755 "$UV_TOOL_BIN_DIR/hf"\n')
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("uv-0.14.0.data/scripts/uv", uv)
+        pins = self.fake_pins(uv={"version": "0.14.0", "x86_64": self.asset("uv.whl", out.getvalue())})
+        r = self.up(PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin", KYBER_DEPS_PINS=pins)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.hf_calls()), 1)
+        self.assertIn("Installed this run", r.stdout)
+        self.assertIn("huggingface_hub", r.stdout.split("Installed this run")[1])
 
     def test_failed_model_download_starts_nothing(self):
         r = self.up(STUB_HF_EXIT="1")
@@ -616,9 +639,11 @@ class StepTests(KyberUpTests):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertNotIn("Step 3 done", r.stdout)
 
-    def test_mcp_names_the_missing_hermes_package(self):
+    def test_mcp_installs_the_missing_hermes_package(self):
         r = self.mcp(STUB_MCP_TEST="requires the 'mcp' Python SDK, but it is not installed")
+        # The stub keeps saying it's missing, so the run still ends, after one try.
         self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual((self.tmp / "hermes-calls").read_text().splitlines().count("pm install --extra mcp"), 1)
         self.assertIn("hermes pm install --extra mcp", r.stderr)
 
     def test_mcp_fails_when_lab_answers_without_the_title(self):
@@ -781,11 +806,26 @@ class PiTests(KyberUpTests):
         self.assertEqual(self.pi().returncode, 0)
         self.assertEqual(self.pi_runs(), 2)
 
-    def test_old_node_is_named(self):
-        (self.tmp / "bin/node").write_text("#!/bin/sh\necho v18.0.0\n")
-        r = self.pi()
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("22.19", r.stderr)
+    # The htpc report: no node at all was shown as "found v0", and the run stopped.
+    def test_missing_node_and_pi_are_installed(self):
+        (self.tmp / "bin/node").unlink()
+        (self.tmp / "bin/pi").unlink()
+        npm = ('#!/bin/sh\nwhile [ "$1" != --prefix ]; do shift; done\n'
+               'mkdir -p "$2/bin"; printf "#!/bin/sh\\n" >"$2/bin/pi"; chmod 755 "$2/bin/pi"\n')
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:xz") as tar:
+            for name, body in (("node", "#!/bin/sh\necho v24.24.0\n"), ("npm", npm)):
+                info = tarfile.TarInfo(f"node-v24.24.0-linux-x64/bin/{name}")
+                info.size, info.mode = len(body.encode()), 0o755
+                tar.addfile(info, io.BytesIO(body.encode()))
+        pins = self.fake_pins(node={"version": "24.24.0", "x86_64": self.asset("node.tar.xz", out.getvalue())})
+        path = f"{self.tmp / 'bin'}:/usr/bin:/bin"
+        r = self.pi(PATH=path, KYBER_DEPS_PINS=pins)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no node on PATH", r.stderr)
+        self.assertNotIn("v0,", r.stdout + r.stderr)
+        self.assertIn("Installed this run", r.stdout)
+        self.assertEqual(self.pi_runs(), 1)
 
 
 # Only StepTests' own tests should run in it.

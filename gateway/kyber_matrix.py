@@ -34,8 +34,14 @@ try:
 except ImportError:  # Python < 3.11, e.g. Ubuntu 22.04's 3.10
     try:
         import tomli as tomllib
-    except ImportError:
-        sys.exit("kyber_matrix.py needs a TOML reader on Python < 3.11: sudo apt install python3-tomli")
+    except ImportError:  # fetch a pinned copy into Kyber's own folder
+        sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+        import kyber_deps
+        try:
+            sys.path.append(str(kyber_deps.Deps().tomli_dir()))
+        except kyber_deps.DepError as e:
+            sys.exit(f"kyber_matrix.py needs a TOML reader on Python < 3.11: {e}")
+        import tomli as tomllib
 
 HERE = Path(__file__).resolve().parent
 LOCAL_URL = os.environ.get("KYBER_SYNAPSE_LOCAL", "http://127.0.0.1:8008")

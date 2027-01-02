@@ -10,6 +10,7 @@ SCRIPT = REPO / "scripts" / "kyber-models.sh"
 
 # `cargo build` leaves a binary that records how it was called.
 CARGO = """#!/bin/sh
+[ "$1" = --version ] && { echo "cargo 1.101.0"; exit 0; }
 echo "cargo $*" >>"$CALLS"
 [ -n "$CARGO_FAILS" ] && exit 1
 mkdir -p "$CARGO_TARGET_DIR/release"
