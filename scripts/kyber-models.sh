@@ -12,7 +12,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-command -v cargo >/dev/null || { echo "cargo not found: install Rust from https://rustup.rs" >&2; exit 1; }
+# Finds cargo, or installs a pinned one for Kyber only.
+found="$(python3 "$ROOT/scripts/kyber_deps.py" ensure cargo)" || exit 1
+eval "$found"
 [[ $# -gt 0 ]] || set -- setup
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/models/target}"

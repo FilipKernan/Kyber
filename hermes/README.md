@@ -1,6 +1,6 @@
 # Step 1 — Hermes on the desktop, small local model
 
-> Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults ([Ornith 1.0 9B](https://huggingface.co/unsloth/Ornith-1.0-9B-GGUF) `UD-IQ3_XXS`, a 4.2 GB file) and logs a row in `docs/model-log.md`. llama.cpp puts as many layers on the GPU as fit. The script downloads the file with `hf download` (`pipx install huggingface_hub`) into `~/models`.
+> Shortcut: `./scripts/kyber-up.sh desktop` runs everything below with defaults ([Ornith 1.0 9B](https://huggingface.co/unsloth/Ornith-1.0-9B-GGUF) `UD-IQ3_XXS`, a 4.2 GB file) and logs a row in `docs/model-log.md`. llama.cpp puts as many layers on the GPU as fit. The script downloads the file with `hf download` (installing `hf` first if it's missing) into `~/models`.
 >
 > `KYBER_MODEL=inkling ./scripts/kyber-up.sh desktop` uses [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q3_K_XL` instead (thinking off; llama.cpp b12774 or newer, about 14 GB of RAM + VRAM). `KYBER_DSPARK=1` adds its 0.5 GB DSpark drafter and marks the log row `+dspark`. Run `./scripts/kyber-up.sh stop` before switching models or the drafter.
 >

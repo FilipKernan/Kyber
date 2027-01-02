@@ -25,6 +25,7 @@ if "cat" in a: sys.exit(0 if os.environ.get("STUB_HERMES_UNIT") else 1)
 RECORD = """
 import os, sys
 name = os.path.basename(sys.argv[0])
+if sys.argv[1:] == ["--version"]: sys.exit(print(name + " 1.101.0"))
 with open(os.environ["STUB_CALLS"], "a") as f: f.write(name + " " + " ".join(sys.argv[1:]) + "\\n")
 """
 

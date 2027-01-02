@@ -13,7 +13,10 @@
 #   ./scripts/kyber-up.sh stop      stop the model server and MCP gateway (services come back at boot)
 #
 # Safe to re-run: every part checks what's already there and skips it.
-# It asks before installing anything (Hermes, the docker mcp plugin, Pi), and for your Matrix password.
+# Missing tools that don't take root (Rust, Node, Pi, hf, tomli) are installed by themselves into
+# ~/.local/state/kyber/tools, pinned in scripts/kyber_deps.py; your system copies and shell profile
+# are left alone. It asks before running Hermes' installer or adding the docker mcp plugin, and for
+# your Matrix password. For anything that needs root it prints the command to run.
 #
 # Defaults you can override (env vars):
 #   KYBER_MODEL     ornith, inkling, hf://owner/repo/file.gguf,      (ornith)
@@ -44,6 +47,19 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "${1:-}" == service ]]; then shift; exec python3 "$ROOT/scripts/kyber_services.py" "$@"; fi
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/kyber"
 mkdir -p "$STATE"
+# Where Hermes, pipx and pip --user put commands; not every shell has it on PATH.
+[[ ! -d "$HOME/.local/bin" ]] || export PATH="$PATH:$HOME/.local/bin"
+# What this run installs is listed at the end. A nested run leaves that to the outer one.
+if [[ -z "${KYBER_DEPS_REPORT:-}" ]]; then
+  export KYBER_DEPS_REPORT="$STATE/installed.$$"
+  report_installs() {
+    [[ -s "$KYBER_DEPS_REPORT" ]] || return 0
+    printf '\n\033[1m== Installed this run\033[0m\n'
+    sed 's/^/   /' "$KYBER_DEPS_REPORT"
+    rm -f "$KYBER_DEPS_REPORT"
+  }
+  trap report_installs EXIT
+fi
 
 KYBER_MODEL="${KYBER_MODEL:-ornith}"
 case "$KYBER_MODEL" in
@@ -96,6 +112,17 @@ ok()   { printf '   \033[32mok\033[0m   %s\n' "$*"; }
 warn() { printf '   \033[33mwarn\033[0m %s\n' "$*"; }
 die()  { printf '   \033[31mstop\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Finds or installs tools (scripts/kyber_deps.py), and adds them to this run's environment.
+deps() {
+  local out
+  out="$(python3 "$ROOT/scripts/kyber_deps.py" ensure "$@")" || exit 1
+  eval "$out"
+  hash -r
+}
+need_basics() {
+  have python3 || die "python3 not found. Run: sudo apt-get install -y python3"
+  have curl || die "curl not found. Run: sudo apt-get install -y curl"
+}
 # True while systemd is running user service $1 (installed by `kyber-up.sh service`).
 service_active() { have systemctl && systemctl --user is-active --quiet "$1" 2>/dev/null; }
 steps() { python3 "$ROOT/scripts/kyber_steps.py" "$@"; }
@@ -117,14 +144,9 @@ ours() {
 
 need_desktop_tools() {
   say "Checking tools"
-  have python3 || die "python3 not found"
-  have curl || die "curl not found"
-  have cargo || die "cargo not found: install Rust from https://rustup.rs, then re-run"
-  if ! server_up; then
-    have "$LLAMA_SERVER" || die "llama-server not found. Install llama.cpp (a release build from
-         https://github.com/ggml-org/llama.cpp/releases, or build with -DGGML_CUDA=ON),
-         or point LLAMA_SERVER at the binary, then re-run."
-  fi
+  need_basics
+  deps cargo
+  server_up || deps llama-server
   ok "python3, curl, cargo, llama-server"
   if ! have hermes; then
     warn "Hermes isn't installed. Official installer:"
@@ -163,9 +185,7 @@ fetch_model() {
   IFS=/ read -r owner name file <<<"$rest"
   MODEL_PATH="$KYBER_MODELS/$file"
   [[ -f "$MODEL_PATH" ]] && return 0
-  have hf || die "hf not found, and it's needed to download the model. Install it with:
-         pipx install huggingface_hub      (or: pip install -U huggingface_hub)
-         then re-run. pipx itself: sudo apt install pipx && pipx ensurepath"
+  deps hf
   echo "   downloading $file ($SIZE) to $KYBER_MODELS"
   hf download "$owner/$name" "$file" --local-dir "$KYBER_MODELS" || die "couldn't download $file from $owner/$name"
 }
@@ -205,7 +225,7 @@ server_command() {
 # What kyber-llama.service runs: the model server in the foreground, for systemd to watch.
 cmd_serve() {
   check_dspark
-  have "$LLAMA_SERVER" || die "$LLAMA_SERVER not found; re-run: $0 service"
+  deps llama-server
   server_command
   exec "${SERVER_COMMAND[@]}"
 }
@@ -408,10 +428,11 @@ cmd_desktop() {
 
 cmd_matrix() {
   say "Checking tools"
-  docker compose version >/dev/null 2>&1 || die "docker compose not found"
-  have tailscale || die "tailscale not found"
-  tailscale status >/dev/null 2>&1 || die "tailscale isn't logged in (run: sudo tailscale up)"
-  have python3 || die "python3 not found"
+  need_basics
+  need_docker
+  have tailscale || die "tailscale not found. Run: curl -fsSL https://tailscale.com/install.sh | sh"
+  tailscale status >/dev/null 2>&1 || die "tailscale isn't logged in. Run: sudo tailscale up"
+  deps tomli
   ok "docker compose, tailscale, python3"
   warn "The Matrix server name is fixed once created. Run this on the machine that keeps the gateway."
 
@@ -449,18 +470,22 @@ need_server() {
 
 hermes_home() { echo "${HERMES_HOME:-$HOME/.hermes}"; }
 
+need_docker() {
+  have docker || die "docker not found. Run: sudo apt-get install -y docker.io docker-compose-v2 && sudo usermod -aG docker \$USER
+         then log in again and re-run."
+  docker info >/dev/null 2>&1 || die "docker isn't usable. Run: sudo systemctl enable --now docker && sudo usermod -aG docker \$USER
+         then log in again and re-run."
+  docker compose version >/dev/null 2>&1 || die "docker compose not found. Run: sudo apt-get install -y docker-compose-v2"
+}
+
 need_mcp_tools() {
   say "Checking tools"
-  have python3 || die "python3 not found"
-  have curl || die "curl not found"
-  have cargo || die "cargo not found: install Rust from https://rustup.rs, then re-run"
+  need_basics
+  deps cargo
   have hermes || die "hermes not found. Run: $0 desktop"
   [[ -d "$(hermes_home)/profiles/$KYBER_PROFILE" ]] || die "no Hermes agent '$KYBER_PROFILE' yet. Run: $0 desktop"
   need_server
-  have docker || die "docker not found"
-  docker info >/dev/null 2>&1 || die "docker isn't usable. Is the daemon running, and are you in the docker group?
-         (sudo usermod -aG docker \$USER, then log in again)"
-  docker compose version >/dev/null 2>&1 || die "docker compose not found"
+  need_docker
   if ! docker mcp version >/dev/null 2>&1; then
     warn "The 'docker mcp' plugin (Docker MCP Gateway $PLUGIN_VERSION) isn't installed."
     [[ "$(uname -m)" == x86_64 ]] || die "only the x86_64 plugin is pinned here; see https://github.com/docker/mcp-gateway"
@@ -474,6 +499,7 @@ need_mcp_tools() {
 # Sets KYBER_MCP and KYBER_BOTS to built binaries, unless you point them somewhere.
 build_kyber_tools() {
   say "Building Kyber's tools (a few minutes the first time)"
+  [[ -n "${KYBER_MCP:-}" && -n "${KYBER_BOTS:-}" ]] || deps cargo
   if [[ -z "${KYBER_MCP:-}" ]]; then
     cargo build -q --release --locked --manifest-path "$ROOT/mcp/Cargo.toml" --bin kyber-mcp || die "kyber-mcp didn't build (above)"
     KYBER_MCP="$ROOT/mcp/target/release/kyber-mcp"
@@ -547,8 +573,15 @@ hermes_mcp_check() {
   out="$(timeout 120 hermes -p "$1" mcp test kyber 2>&1 || true)"
   if grep -q "Connected" <<<"$out"; then ok "Hermes '$1' reaches its MCP tools"; return; fi
   sed 's/^/        /' <<<"$out" | tail -6
-  grep -q "'mcp' Python SDK" <<<"$out" && die "Hermes is missing its MCP package. Run: hermes pm install --extra mcp
+  if grep -q "'mcp' Python SDK" <<<"$out"; then
+    echo "   Hermes is missing its MCP package; installing it (hermes pm install --extra mcp)"
+    hermes pm install --extra mcp 2>&1 | sed 's/^/        /' || true
+    reload_hermes
+    out="$(timeout 120 hermes -p "$1" mcp test kyber 2>&1 || true)"
+    if grep -q "Connected" <<<"$out"; then ok "Hermes '$1' reaches its MCP tools"; return; fi
+    die "Hermes still can't load its MCP package. Run: hermes pm install --extra mcp
          then stop any running 'hermes gateway', and re-run."
+  fi
   die "Hermes '$1' can't reach its MCP endpoint (above). If a 'hermes gateway' was already running, restart it and re-run."
 }
 
@@ -672,30 +705,17 @@ Open it with browser_navigate, then call add_paper once with its title, url, aut
 
 # ----------------------------------------------------------------------------- one task through Pi
 
-PI_VERSION=1.12.0
 PI_TASK=smoke1
 
 need_pi() {
   say "Checking tools"
-  have git || die "git not found"
-  have python3 || die "python3 not found"
-  have cargo || die "cargo not found: install Rust from https://rustup.rs, then re-run"
+  have git || die "git not found. Run: sudo apt-get install -y git"
+  need_basics
   need_server
-  local pi="${KYBER_PI_BIN:-pi}" node
-  node="$(node --version 2>/dev/null || echo v0)"
-  # Pi needs Node 22.19 or newer; Ubuntu's own package is far older.
-  printf '22.19.0\n%s\n' "${node#v}" | sort -V -C ||
-    die "Pi needs Node 22.19 or newer (found $node). Install it from https://nodejs.org (or with nvm), then re-run."
-  if ! have "$pi"; then
-    warn "Pi isn't installed."
-    confirm "Install it with npm into ~/.local (npm install -g --prefix ~/.local @earendil-works/pi-coding-agent@$PI_VERSION)?" ||
-      die "Install Pi, then re-run."
-    npm install -g --prefix "$HOME/.local" "@earendil-works/pi-coding-agent@$PI_VERSION" || die "npm install failed (above)"
-    export PATH="$HOME/.local/bin:$PATH"
-    have "$pi" || die "installed, but 'pi' isn't on PATH. Add ~/.local/bin to PATH and re-run."
-  fi
-  ok "git, node $node, pi"
+  deps pi
+  ok "git, node $(node --version), pi"
   if [[ -z "${KYBER_TASK:-}" ]]; then
+    deps cargo
     say "Building the task runner (a few minutes the first time)"
     cargo build -q --release --locked --manifest-path "$ROOT/pi/runner/Cargo.toml" || die "kyber-task didn't build (above)"
     KYBER_TASK="$ROOT/pi/runner/target/release/kyber-task"

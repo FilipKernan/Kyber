@@ -31,6 +31,18 @@ flowchart TB
 
 All are safe to re-run. Defaults and overrides are at the top of [`scripts/kyber-up.sh`](scripts/kyber-up.sh).
 
+## What the scripts install
+
+A missing tool that doesn't need root is installed into `~/.local/state/kyber/tools` and reused; the run ends with a list of what it added. Versions and checksums are in [`scripts/kyber_deps.py`](scripts/kyber_deps.py). Your system copies and shell profile are left alone.
+
+| Tool | If it's missing or too old |
+|---|---|
+| Node 24, Pi, Rust 1.101, `hf` (with uv), tomli | installed automatically |
+| Hermes, the `docker mcp` plugin | asks first; they install into your home folder, outside Kyber's |
+| llama-server, Docker, Tailscale, git, curl, a C compiler | stops and prints the command to run |
+
+To undo the automatic installs: `rm -rf ~/.local/state/kyber/tools ~/.cache/kyber`.
+
 ## Keep it running
 
 `./scripts/kyber-up.sh service` turns what is set up on this machine into systemd user services. Run it again after setting up a new part, or after changing a setting (`KYBER_MODEL=... ./scripts/kyber-up.sh service`).
