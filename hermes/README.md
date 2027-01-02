@@ -4,6 +4,8 @@
 >
 > `KYBER_MODEL=inkling ./scripts/kyber-up.sh desktop` uses [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q3_K_XL` instead (thinking off; llama.cpp b12774 or newer, about 14 GB of RAM + VRAM). `KYBER_DSPARK=1` adds its 0.5 GB DSpark drafter and marks the log row `+dspark`. Run `./scripts/kyber-up.sh stop` before switching models or the drafter.
 >
+> It then holds a 10-turn chat (`KYBER_CHAT_TURNS=0` skips it), turns off Hermes' tool search so the small model sees its tools directly, and `./scripts/kyber-up.sh trace` lists every model call of the saved tests, flagging repeats.
+>
 > If a smoke test fails, the script says why (timed out, no tool call, empty reply, wrong answer) and saves that Hermes session under `~/.local/state/kyber/`.
 
 Goal: prove the plumbing (Hermes ↔ local OpenAI-compatible endpoint ↔ tool calls) before the rig arrives. No bots, no gateway, no Docker yet.
