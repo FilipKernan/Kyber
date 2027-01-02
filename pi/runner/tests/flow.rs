@@ -383,7 +383,7 @@ out="$KYBER_TASK_DIR/$KYBER_STAGE/out.md"
 case "$KYBER_STAGE" in
   01_brief) printf '# Brief\n\n**Problem:** add y\n\n| Path | Zone |\n|---|---|\n| %s | %s |\n\n**Spec:** n/a\n' "${TOUCH:-tools/y.py}" "${ZONE:-delegate}" >"$out" ;;
   02_scaffold) echo "scaffold: tools/y.py" >"$out" ;;
-  03_impl) echo 'B = 1' >tools/y.py; echo "implemented y" >"$out" ;;
+  03_impl) [ -n "$NO_CODE" ] || echo 'B = 1' >tools/y.py; echo "implemented y" >"$out" ;;
 esac
 "#;
 
@@ -491,4 +491,29 @@ fn auto_leaves_own_zone_work_to_you() {
     let (ok, out) = fx.auto(&[("TOUCH", "src/planning/cost.cpp"), ("ZONE", "own")]);
     assert!(!ok && out.contains("Own"), "{out}");
     assert_eq!(fx.state()["stage"], "01_brief");
+}
+
+/// A model that writes its report but no code, as one did on `htpc`. The tests already pass.
+#[test]
+fn auto_never_passes_an_implementation_that_changed_nothing() {
+    let fx = Fx::new();
+    fx.with_origin();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "Add y", "R", "--repo", &repo, "--test", "true"]);
+    let (ok, out) = fx.auto(&[("NO_CODE", "1")]);
+    assert!(!ok && out.contains("no code changed"), "{out}");
+    assert!(!out.contains("stage 03_impl: passed"), "{out}");
+    assert_eq!(fx.state()["stage"], "03_impl");
+}
+
+/// Work that landed in the repo itself instead of the task's worktree is named.
+#[test]
+fn an_empty_worktree_names_changes_left_in_the_repo() {
+    let fx = Fx::new();
+    fx.with_origin();
+    let repo = fx.repo.to_string_lossy().into_owned();
+    fx.ok(&["new", "1", "Add y", "R", "--repo", &repo, "--test", "true"]);
+    std::fs::write(fx.repo.join("tools/stray.py"), "B = 1\n").unwrap();
+    let (ok, out) = fx.auto(&[("NO_CODE", "1")]);
+    assert!(!ok && out.contains("tools/stray.py"), "{out}");
 }

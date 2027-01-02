@@ -351,6 +351,29 @@ pub fn changed_files(st: &State) -> Result<Vec<String>> {
     Ok(files.into_iter().filter(|f| wt.join(f).is_file()).collect())
 }
 
+/// Why an implementation that changed nothing isn't one, or None when the worktree differs from base.
+/// Passing tests prove nothing here: they also pass on the untouched code.
+pub fn no_code_changed(st: &State) -> Result<Option<String>> {
+    let wt = Path::new(&st.worktree);
+    // Deletions count, so this asks git rather than using `changed_files`.
+    let diff = git(wt, &["diff", "--name-only", &st.base])?;
+    let new = git(wt, &["ls-files", "--others", "--exclude-standard"])?;
+    if !diff.trim().is_empty() || !new.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut problem = format!("impl: no code changed in {}, whatever the model reported", st.worktree);
+    let stray = git(Path::new(&st.repo), &["status", "--porcelain", "--untracked-files=all"])?;
+    if !stray.trim().is_empty() {
+        let files: Vec<&str> = stray.lines().map(|l| l.get(3..).unwrap_or(l)).collect();
+        problem.push_str(&format!(
+            ". {} itself has uncommitted changes (did it write there?): {}",
+            st.repo,
+            files.join(", ")
+        ));
+    }
+    Ok(Some(problem))
+}
+
 fn read_lossy(p: &Path) -> String {
     std::fs::read(p)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -421,6 +444,7 @@ pub fn checks(paths: &Paths, st: &State) -> Result<Vec<String>> {
             }
         }
         "03_impl" => {
+            problems.extend(no_code_changed(st)?);
             let zones = load_zones(wt);
             for rel in changed_files(st)? {
                 if zone_of(&zones, &rel) == Zone::Own {

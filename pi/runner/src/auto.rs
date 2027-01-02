@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use regex::Regex;
 
 use crate::hook::pre_commit_problems;
-use crate::task::{Paths, STAGES, State, advance, brief_facts, checks, git, pi_command};
+use crate::task::{Paths, STAGES, State, advance, brief_facts, checks, git, no_code_changed, pi_command};
 use crate::zones::{Zone, load_zones, zone_of};
 
 const AUTO_STAGES: usize = 3;
@@ -145,6 +145,15 @@ fn run_stage(paths: &Paths, st: &State, runner: &Path) -> Result<String> {
     if stage == STAGES[0] {
         fill_triage(paths, st)?;
         refuse_manual_work(paths, st)?;
+    }
+    // Nothing for a checker to judge, and its PASS would only mislead.
+    if stage == "03_impl"
+        && let Some(problem) = no_code_changed(st)?
+    {
+        bail!(
+            "stage {stage} did not pass:\n  - {problem}\nRun `kyber-task auto {}` to try the stage again.",
+            st.id
+        );
     }
     println!("stage {stage}: checking");
     let (passed, verdict) = check_stage(paths, st, runner, &blocking(paths, st)?)?;
