@@ -192,6 +192,13 @@ class KyberUpTests(unittest.TestCase):
                          ("0", "deepseek", "512"))
         self.assertEqual((opt("-ctk"), opt("-ctv"), opt("-c")), ("q8_0", "q8_0", "65536"))
 
+    def test_marlin_warns_that_its_tool_calls_fail(self):
+        r = self.up(KYBER_MODEL="marlin")
+        self.assertIn("often fails to call tools", r.stdout)
+        r = self.up("stop")
+        r = self.up()
+        self.assertNotIn("often fails to call tools", r.stdout)
+
     def test_marlin_stops_on_a_llama_cpp_build_that_is_too_old(self):
         # Both ways llama-server prints its build number.
         for version in ("version: 12774 (abc1234)", "version: 1.1.0 (build 12774, commit abc1234)"):

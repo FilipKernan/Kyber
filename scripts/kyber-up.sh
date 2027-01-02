@@ -26,8 +26,8 @@
 # inkling = KYBER_MODEL=inkling: Inkling-2-Mini-UD-Q3_K_XL.gguf, a 13.6 GB file,
 #           about 14 GB of RAM + VRAM, llama.cpp b12774 (v1.1.0) or newer.
 # marlin  = KYBER_MODEL=marlin: Marlin-4B-Q4_K_M.gguf, a 2.7 GB file, a Qwen3.5-4B
-#           fine-tune. Needs llama.cpp b13368 (v1.2.0) or newer. Its model card doesn't
-#           cover tool calls.
+#           fine-tune. Needs llama.cpp b13368 (v1.2.0) or newer. It often fails to call
+#           tools, so Hermes can't rely on it.
 # All are fetched with `hf download`, so llama.cpp doesn't need HTTPS support.
 # A model with "Inkling" or "Marlin" in its name gets that model's server settings; any
 # other gets Ornith's.
@@ -184,6 +184,8 @@ check_served_model() {
 
 start_model() {
   say "Model server on :$KYBER_PORT"
+  [[ "$FAMILY" != marlin ]] ||
+    warn "Marlin-4B often fails to call tools (docs/model-roster.md); expect the smoke tests to fail"
   [[ "$KYBER_DSPARK" != 1 || "$FAMILY" == inkling ]] ||
     die "KYBER_DSPARK=1 works with Inkling 2 Mini only; add KYBER_MODEL=inkling or drop it"
   # What this run asks for; the drafter is part of it, so switching it needs a restart.

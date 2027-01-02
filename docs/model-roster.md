@@ -55,4 +55,12 @@ Which model fills which job on the rig. This matches the roster in the rig plan 
 - **File:** `Marlin-4B-Q4_K_M.gguf`, 2.7 GB. Needs llama.cpp b13368 (v1.2.0) or newer, which the script checks.
 - **Benchmarks, self-reported (BF16 on an H100):** with standard decoding, which is what llama.cpp does, the six-exam mean is 64.8: GPQA 53.0, MATH-500 70.8, HumanEval 84.2, MBPP 76.3, IFEval 79.7, LiveCodeBench v6 24.6. The card's headline mean of 66.0 uses the authors' own k=8 decoding.
 - **4-bit costs accuracy:** on the card's 30-problem slices, GPQA drops from 54.0 (BF16, k=8) to 43.3 (`Q4_K_M`). HumanEval (93.3) and MATH-500 (70.0) hold up. The card gives no other 4-bit scores.
-- **Tool calls:** the card doesn't mention them. `kyber-check-endpoint` and the smoke tests in `kyber-up.sh` are the check; no result is logged yet.
+- **Tool calls: not usable with Hermes** (tested 2027-01-02, llama.cpp b13368, CPU, Hermes 0.19.0 file tools). The card doesn't mention tools. Marlin writes `search_files` and its arguments as plain text, or invents file contents, instead of emitting `<tool_call>`. On three requests with three system prompts:
+
+| Model | Made a tool call |
+|---|---|
+| Marlin-4B `Q4_K_M` | 3 of 9 |
+| Marlin-4B F16 (converted from the BF16 weights) | 1 of 8 (ninth timed out) |
+| Qwen3.5-4B `Q4_K_M` (Unsloth), its base model | 9 of 9 |
+
+  Turning thinking off and repeating the format in the system prompt didn't help. `kyber-check-endpoint` still passes 5/5, because its one short weather question is easier than a real agent turn.
